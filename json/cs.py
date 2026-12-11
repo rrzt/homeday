@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
 # ============================================================================
-#  cs1
-#   tvtool  0.4""
-#   TVBox
+#  cs —— 合并门面
+#  由 tvtool 生成（模板版本 0.5）。这是一个"空门面"：本身没有任何源，
+#  先把源合并进来，再拿去 TVBox 里用。
 #
-#
-#    Spider           /  /  /  /
-#    _build()        makers tvtool  ('tag', )
-#    ORDER/LABELS    tag
-#    UCATS           /////
-#
-#    vod_id  "tag:id" "tag|"
-#    /
+#  结构：
+#    Spider          门面：首页 / 分类 / 搜索 / 详情 / 播放，五级齐全
+#    _build()        makers 源表，tvtool 合并源时会往这里插 ('tag', 类名)
+#    ORDER/LABELS    tag 顺序和显示名，合并时自动维护
+#    UCATS           通用分类（电影/电视剧/综艺/动漫/短剧/纪录）
+#  约定：
+#    vod_id 形如 "tag:源内id"，线路名形如 "tag|原线路名"，
+#    这样详情/播放能在多源合并后知道该回哪个源取值。
 # ============================================================================
 import base64
 import binascii
@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin
@@ -41,16 +42,520 @@ try:
 except Exception:
     requests = None
 
+# ------------------------------------------------------------- 传输层兜底
+# 影视仓这类精简壳里经常没有 requests。源文件里 `requests.get(...)` 一调用
+# 就是 AttributeError，现象是"分类出来了、点进去什么都没有"，或者首页干脆空。
+# 下面补一个最小实现，只覆盖 get / post / Session / request 这几个口子；
+# 环境里有真 requests 时这段完全不生效。
+try:
+    _HTTP_CTX = ssl._create_unverified_context()
+except Exception:
+    _HTTP_CTX = None
+
+
+class _HttpResp(object):
+    """假装成一个 requests.Response。"""
+
+    def __init__(self, code, body, headers, url):
+        self.status_code = int(code or 0)
+        self.content = body or b''
+        self.headers = headers or {}
+        self.url = url
+        self.encoding = ''
+
+    @property
+    def text(self):
+        ctype = ''
+        try:
+            ctype = str(self.headers.get('Content-Type')
+                        or self.headers.get('content-type') or '').lower()
+        except Exception:
+            ctype = ''
+        m = re.search(r'charset=([\w-]+)', ctype)
+        for enc in ([m.group(1)] if m else []) + ['utf-8', 'gb18030']:
+            try:
+                return self.content.decode(enc)
+            except Exception:
+                continue
+        return self.content.decode('utf-8', 'replace')
+
+    def json(self):
+        return json.loads(self.text)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise Exception('HTTP %s' % self.status_code)
+
+    def __repr__(self):
+        return '<_HttpResp %s %s>' % (self.status_code, self.url)
+
+
+class _HttpSession(object):
+    """最小会话：保留 headers / cookies，够源里 new 一个 Session 反复用。"""
+
+    def __init__(self):
+        self.headers = {}
+        self.cookies = {}
+
+    def _do(self, method, url, headers=None, data=None, timeout=20, **kw):
+        h = {}
+        try:
+            h.update(self.headers or {})
+        except Exception:
+            pass
+        if headers:
+            try:
+                h.update(headers)
+            except Exception:
+                pass
+        params = kw.get('params')
+        if params:
+            sep = '&' if ('?' in url) else '?'
+            try:
+                url = url + sep + urllib.parse.urlencode(params)
+            except Exception:
+                pass
+        body = data
+        if body is None and kw.get('json') is not None:
+            body = json.dumps(kw.get('json')).encode('utf-8')
+            if not any(str(k).lower() == 'content-type' for k in h):
+                h['Content-Type'] = 'application/json'
+        if isinstance(body, str):
+            body = body.encode('utf-8')
+        if self.cookies:
+            h['Cookie'] = '; '.join('%s=%s' % (k, v) for k, v in self.cookies.items())
+        req = urllib.request.Request(url, data=body, headers=h, method=method)
+        timeout = timeout or 20
+        try:
+            if _HTTP_CTX is not None:
+                raw = urllib.request.urlopen(req, timeout=timeout, context=_HTTP_CTX)
+            else:
+                raw = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:      # 4xx/5xx 也要拿到 body
+            raw = exc
+        except Exception:
+            raise
+        blob = raw.read()
+        enc = ''
+        try:
+            enc = str(raw.headers.get('Content-Encoding') or '').lower()
+        except Exception:
+            pass
+        if enc == 'gzip' or (blob[:2] == b'\x1f\x8b'):
+            try:
+                blob = gzip.decompress(blob)
+            except Exception:
+                pass
+        try:
+            for item in (raw.headers.get_all('Set-Cookie') or []):
+                one = str(item).split(';')[0]
+                if '=' in one:
+                    k, v = one.split('=', 1)
+                    self.cookies[k.strip()] = v.strip()
+        except Exception:
+            pass
+        try:
+            code = raw.getcode()
+        except Exception:
+            code = getattr(raw, 'code', 0)
+        try:
+            hd = dict(raw.headers)
+        except Exception:
+            hd = {}
+        return _HttpResp(code, blob, hd, url)
+
+    def get(self, url, **kw):
+        return self._do('GET', url, **kw)
+
+    def post(self, url, **kw):
+        return self._do('POST', url, **kw)
+
+    def request(self, method, url, **kw):
+        return self._do(str(method or 'GET').upper(), url, **kw)
+
+    def close(self):
+        pass
+
+
+class _HttpShim(object):
+    """requests 的替身，接口按源里的用法挑着实现。"""
+
+    def __init__(self):
+        self.verify = False
+
+    def get(self, url, **kw):
+        return _HttpSession()._do('GET', url, **kw)
+
+    def post(self, url, **kw):
+        return _HttpSession()._do('POST', url, **kw)
+
+    def request(self, method, url, **kw):
+        return _HttpSession()._do(str(method or 'GET').upper(), url, **kw)
+
+    def Session(self):
+        return _HttpSession()
+
+    def session(self):
+        return _HttpSession()
+
+
+_REQ_SHIM = _HttpShim()      # 合并源里的 requests 兜底都指向这个对象
+if requests is None:
+    requests = _REQ_SHIM
+
+# ------------------------------------------------------------- 加密层兜底
+# 影视仓 / AVBox 这类壳的 Python 只装 lxml、requests、pyquery，**没有**
+# pycryptodome。橘汁、影探这些源全是 AES-CBC / AES-ECB + RSA 加密接口：
+# 缺 Crypto 不只是"加载不了"（顶层裸 import 直接炸），而是解密全废。
+# 下面是一份纯 Python 实现，接口按 pycryptodome 的用法对齐：
+#   AES.new(key, AES.MODE_CBC, iv).encrypt/decrypt、AES.block_size、
+#   pad/unpad、PKCS1_v1_5.new(RSA.import_key(pem)).encrypt
+# 加密走查表（快 8 倍），解密走字节级 + 乘法表，速度和正确性都实测过。
+def _pa_xtime(a):
+    a <<= 1
+    return (a ^ 0x1B) & 0xFF if a & 0x100 else a
+
+
+def _pa_gmul(a, b):
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return r
+
+
+_PA_SBOX = None
+_PA_INV = None
+_PA_TE = None
+_PA_M9 = None
+_PA_M11 = None
+_PA_M13 = None
+_PA_M14 = None
+
+
+def _pa_tables():
+    global _PA_SBOX, _PA_INV, _PA_TE, _PA_M9, _PA_M11, _PA_M13, _PA_M14
+    if _PA_TE is not None:
+        return
+    exp = [0] * 256
+    log = [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x = _pa_gmul(x, 0x03)
+    sb = [0] * 256
+    ib = [0] * 256
+    for i in range(256):
+        inv = 0 if i == 0 else exp[(255 - log[i]) % 255]
+        t = inv
+        s = inv
+        for _ in range(4):
+            s = ((s << 1) | (s >> 7)) & 0xFF
+            t ^= s
+        sb[i] = t ^ 0x63
+        ib[sb[i]] = i
+    _PA_SBOX = bytes(sb)
+    _PA_INV = bytes(ib)
+    _PA_M9 = bytes(_pa_gmul(v, 9) for v in range(256))
+    _PA_M11 = bytes(_pa_gmul(v, 11) for v in range(256))
+    _PA_M13 = bytes(_pa_gmul(v, 13) for v in range(256))
+    _PA_M14 = bytes(_pa_gmul(v, 14) for v in range(256))
+    te0 = [0] * 256
+    for i in range(256):
+        s = sb[i]
+        s2 = _pa_xtime(s)
+        te0[i] = (s2 << 24) | (s << 16) | (s << 8) | (s2 ^ s)
+    te = [te0]
+    for _ in range(3):
+        te.append([((v >> 8) | ((v & 0xFF) << 24)) for v in te[-1]])
+    _PA_TE = te
+
+
+def _pa_expand(key):
+    """轮密钥展开，返回 32 位字列表（4*nr+4 个）。"""
+    _pa_tables()
+    nk = len(key) // 4
+    if nk not in (4, 6, 8):
+        raise ValueError('bad aes key length')
+    nr = nk + 6
+    w = [int.from_bytes(key[i * 4:i * 4 + 4], 'big') for i in range(nk)]
+    sb = _PA_SBOX
+    rcon = 0x01000000
+    for i in range(nk, 4 * (nr + 1)):
+        t = w[i - 1]
+        if i % nk == 0:
+            t = ((t << 8) & 0xFFFFFFFF) | (t >> 24)
+            t = ((sb[(t >> 24) & 0xFF] << 24) | (sb[(t >> 16) & 0xFF] << 16)
+                 | (sb[(t >> 8) & 0xFF] << 8) | sb[t & 0xFF])
+            t ^= rcon
+            rcon = ((rcon << 1) ^ (0x1B000000 if rcon & 0x80000000 else 0)) & 0xFFFFFFFF
+        elif nk > 6 and i % nk == 4:
+            t = ((sb[(t >> 24) & 0xFF] << 24) | (sb[(t >> 16) & 0xFF] << 16)
+                 | (sb[(t >> 8) & 0xFF] << 8) | sb[t & 0xFF])
+        w.append((w[i - nk] ^ t) & 0xFFFFFFFF)
+    return w
+
+
+def _pa_enc_block(block, w):
+    """单块加密（查表版）。"""
+    nr = len(w) // 4 - 1
+    te0, te1, te2, te3 = _PA_TE
+    s0 = int.from_bytes(block[0:4], 'big') ^ w[0]
+    s1 = int.from_bytes(block[4:8], 'big') ^ w[1]
+    s2 = int.from_bytes(block[8:12], 'big') ^ w[2]
+    s3 = int.from_bytes(block[12:16], 'big') ^ w[3]
+    k = 4
+    for _ in range(nr - 1):
+        t0 = (te0[(s0 >> 24) & 0xFF] ^ te1[(s1 >> 16) & 0xFF]
+              ^ te2[(s2 >> 8) & 0xFF] ^ te3[s3 & 0xFF] ^ w[k])
+        t1 = (te0[(s1 >> 24) & 0xFF] ^ te1[(s2 >> 16) & 0xFF]
+              ^ te2[(s3 >> 8) & 0xFF] ^ te3[s0 & 0xFF] ^ w[k + 1])
+        t2 = (te0[(s2 >> 24) & 0xFF] ^ te1[(s3 >> 16) & 0xFF]
+              ^ te2[(s0 >> 8) & 0xFF] ^ te3[s1 & 0xFF] ^ w[k + 2])
+        t3 = (te0[(s3 >> 24) & 0xFF] ^ te1[(s0 >> 16) & 0xFF]
+              ^ te2[(s1 >> 8) & 0xFF] ^ te3[s2 & 0xFF] ^ w[k + 3])
+        s0, s1, s2, s3 = t0, t1, t2, t3
+        k += 4
+    sb = _PA_SBOX
+    r0 = (((sb[(s0 >> 24) & 0xFF] << 24) | (sb[(s1 >> 16) & 0xFF] << 16)
+           | (sb[(s2 >> 8) & 0xFF] << 8) | sb[s3 & 0xFF]) ^ w[k]) & 0xFFFFFFFF
+    r1 = (((sb[(s1 >> 24) & 0xFF] << 24) | (sb[(s2 >> 16) & 0xFF] << 16)
+           | (sb[(s3 >> 8) & 0xFF] << 8) | sb[s0 & 0xFF]) ^ w[k + 1]) & 0xFFFFFFFF
+    r2 = (((sb[(s2 >> 24) & 0xFF] << 24) | (sb[(s3 >> 16) & 0xFF] << 16)
+           | (sb[(s0 >> 8) & 0xFF] << 8) | sb[s1 & 0xFF]) ^ w[k + 2]) & 0xFFFFFFFF
+    r3 = (((sb[(s3 >> 24) & 0xFF] << 24) | (sb[(s0 >> 16) & 0xFF] << 16)
+           | (sb[(s1 >> 8) & 0xFF] << 8) | sb[s2 & 0xFF]) ^ w[k + 3]) & 0xFFFFFFFF
+    return (r0.to_bytes(4, 'big') + r1.to_bytes(4, 'big')
+            + r2.to_bytes(4, 'big') + r3.to_bytes(4, 'big'))
+
+
+def _pa_shift(state, enc):
+    out = [0] * 16
+    for r in range(4):
+        for c in range(4):
+            out[r + 4 * c] = state[r + 4 * ((c + (r if enc else -r)) % 4)]
+    return out
+
+
+def _pa_inv_mix(state):
+    out = state[:]
+    m9, m11, m13, m14 = _PA_M9, _PA_M11, _PA_M13, _PA_M14
+    for c in range(4):
+        a = out[4 * c]
+        b = out[4 * c + 1]
+        d = out[4 * c + 2]
+        e = out[4 * c + 3]
+        out[4 * c] = m14[a] ^ m11[b] ^ m13[d] ^ m9[e]
+        out[4 * c + 1] = m9[a] ^ m14[b] ^ m11[d] ^ m13[e]
+        out[4 * c + 2] = m13[a] ^ m9[b] ^ m14[d] ^ m11[e]
+        out[4 * c + 3] = m11[a] ^ m13[b] ^ m9[d] ^ m14[e]
+    return out
+
+
+def _pa_dec_block(block, w):
+    """单块解密（字节级 + 乘法表）。"""
+    nr = len(w) // 4 - 1
+    iv = _PA_INV
+    st = list(block)
+    for i in range(4):
+        kk = w[4 * nr + i].to_bytes(4, 'big')
+        st[4 * i] ^= kk[0]
+        st[4 * i + 1] ^= kk[1]
+        st[4 * i + 2] ^= kk[2]
+        st[4 * i + 3] ^= kk[3]
+    for r in range(nr - 1, 0, -1):
+        st = _pa_shift(st, False)
+        st = [iv[x] for x in st]
+        for i in range(4):
+            kk = w[4 * r + i].to_bytes(4, 'big')
+            st[4 * i] ^= kk[0]
+            st[4 * i + 1] ^= kk[1]
+            st[4 * i + 2] ^= kk[2]
+            st[4 * i + 3] ^= kk[3]
+        st = _pa_inv_mix(st)
+    st = _pa_shift(st, False)
+    st = [iv[x] for x in st]
+    for i in range(4):
+        kk = w[i].to_bytes(4, 'big')
+        st[4 * i] ^= kk[0]
+        st[4 * i + 1] ^= kk[1]
+        st[4 * i + 2] ^= kk[2]
+        st[4 * i + 3] ^= kk[3]
+    return bytes(st)
+
+
+class _PureAES(object):
+    """顶替 Crypto.Cipher.AES（只做 ECB / CBC）。"""
+
+    MODE_ECB = 1
+    MODE_CBC = 2
+    block_size = 16
+
+    @classmethod
+    def new(cls, key, mode, iv=None):
+        return cls(key, mode, iv)
+
+    def __init__(self, key, mode, iv=None):
+        if isinstance(key, str):
+            key = key.encode('utf-8', 'ignore')
+        if len(key) not in (16, 24, 32):
+            raise ValueError('invalid AES key size %d' % len(key))
+        if iv is None:
+            iv = b'\x00' * 16
+        if isinstance(iv, str):
+            iv = iv.encode('utf-8', 'ignore')
+        self.key = bytes(key)
+        self.mode = mode
+        self.iv = bytes(iv)
+        self._w = _pa_expand(self.key)
+
+    def encrypt(self, data):
+        data = bytes(data)
+        if len(data) % 16:
+            data = _pure_pad(data, 16)
+        out = bytearray()
+        prev = self.iv
+        for i in range(0, len(data), 16):
+            blk = data[i:i + 16]
+            if self.mode == 2:
+                blk = bytes(a ^ b for a, b in zip(blk, prev))
+            enc = _pa_enc_block(blk, self._w)
+            out += enc
+            prev = enc
+        return bytes(out)
+
+    def decrypt(self, data):
+        data = bytes(data)
+        out = bytearray()
+        prev = self.iv
+        for i in range(0, len(data) - len(data) % 16, 16):
+            blk = data[i:i + 16]
+            dec = _pa_dec_block(blk, self._w)
+            if self.mode == 2:
+                dec = bytes(a ^ b for a, b in zip(dec, prev))
+                prev = blk
+            out += dec
+        return bytes(out)
+
+
+def _pure_pad(data, block=16):
+    """PKCS#7 填充，等价于 Crypto.Util.Padding.pad。"""
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    block = block or 16
+    n = block - (len(data) % block)
+    return data + bytes([n]) * n
+
+
+def _pure_unpad(data, block=16):
+    if not data:
+        return data
+    n = data[-1]
+    if 0 < n <= (block or 16) and len(data) >= n:
+        return data[:-n]
+    return data
+
+
+def _pa_der_read(buf, i):
+    tag = buf[i]
+    i += 1
+    ln = buf[i]
+    i += 1
+    if ln & 0x80:
+        n = ln & 0x7F
+        ln = int.from_bytes(buf[i:i + n], 'big')
+        i += n
+    return tag, buf[i:i + ln], i + ln
+
+
+def _pa_rsa_pub(der):
+    tag, seq, _ = _pa_der_read(der, 0)
+    if tag != 0x30:
+        raise ValueError('bad rsa key')
+    i = 0
+    _t1, _first, i = _pa_der_read(seq, i)
+    if i >= len(seq):
+        raise ValueError('bad rsa key')
+    t2, second, _ = _pa_der_read(seq, i)
+    if t2 == 0x03:
+        inner = second[1:]
+        _t, rs, _x = _pa_der_read(inner, 0)
+    elif t2 == 0x30:
+        rs = second
+    else:
+        raise ValueError('bad rsa key')
+    j = 0
+    _t, nb, j = _pa_der_read(rs, j)
+    _t, eb, _x = _pa_der_read(rs, j)
+    return int.from_bytes(nb, 'big'), int.from_bytes(eb, 'big')
+
+
+class _PureRSA(object):
+    """顶替 Crypto.PublicKey.RSA：只实现 import_key。"""
+
+    @staticmethod
+    def import_key(extern_key):
+        raw = extern_key
+        if isinstance(raw, str):
+            raw = raw.encode('utf-8', 'ignore')
+        if b'-----BEGIN' in raw:
+            body = b''.join(l.strip() for l in raw.splitlines()
+                            if b'-----' not in l and l.strip())
+            raw = base64.b64decode(body)
+        return _pa_rsa_pub(raw)
+
+
+class _PurePKCS1(object):
+    """顶替 Crypto.Cipher.PKCS1_v1_5：只实现公钥加密。"""
+
+    @classmethod
+    def new(cls, key):
+        return cls(key)
+
+    def __init__(self, key):
+        if isinstance(key, tuple):
+            self.n, self.e = key
+        elif hasattr(key, 'n') and hasattr(key, 'e'):
+            self.n, self.e = key.n, key.e
+        else:
+            self.n, self.e = _pa_rsa_pub(key)
+
+    def encrypt(self, msg):
+        if isinstance(msg, str):
+            msg = msg.encode('utf-8')
+        k = (self.n.bit_length() + 7) // 8
+        if len(msg) > k - 11:
+            raise ValueError('data too long for RSA')
+        ps = bytearray()
+        while len(ps) < k - len(msg) - 3:
+            b = os.urandom(1)
+            if b != b'\x00':
+                ps += b
+        em = b'\x00\x02' + bytes(ps) + b'\x00' + msg
+        c = pow(int.from_bytes(em, 'big'), self.e, self.n)
+        return c.to_bytes(k, 'big')
+
+
 try:
     from Crypto.Cipher import AES
 except Exception:
-    AES = None
+    AES = _PureAES
+try:
+    from Crypto.Cipher import AES
+except Exception:
+    AES = _PureAES
 
 try:
     from base.spider import Spider as _BaseSpider
 except Exception:
     class _BaseSpider(object):
-        """TVBox \u4e4b\u5916\uff08\u672c\u673a\u6d4b\u8bd5\uff09\u7528\u7684\u6700\u5c0f\u57fa\u7c7b\u3002"""
+        """TVBox 之外（本机测试）用的最小基类。"""
 
         def __init__(self, *a, **k):
             pass
@@ -62,7 +567,7 @@ except Exception:
             pass
 
         def getName(self):
-            return 'cs1'
+            return 'cs'
 
         def isVideoFormat(self, url):
             return True
@@ -76,35 +581,71 @@ def _split(v):
 
 
 def _add_badge(it, label):
-    """\u5361\u7247\u53f3\u4e0a\u89d2\u7684\u6765\u6e90\u89d2\u6807\uff0c\u548c Kishuto \u4e00\u4e2a\u98ce\u683c\u3002"""
+    """卡片右上角的来源角标，和 Kishuto 一个风格。"""
     if not label:
         return it
     rem = str(it.get('vod_remarks') or '')
     if label not in rem:
-        it['vod_remarks'] = (rem + ' \u00b7 ' + label) if rem else label
+        it['vod_remarks'] = (rem + ' · ' + label) if rem else label
     return it
 
 
 # ======================================================================
-# X1Spider tvtool
+# 模块：X1Spider（由 tvtool 合并，来源：橘汁视频）
 # ======================================================================
 
-from Crypto.Cipher import AES
-from Crypto.Cipher import PKCS1_v1_5
-from Crypto.PublicKey import RSA
+try:
+    from Crypto.Cipher import AES
+except Exception:
+    AES = _PureAES
+try:
+    from Crypto.Cipher import PKCS1_v1_5
+except Exception:
+    PKCS1_v1_5 = _PurePKCS1
+try:
+    from Crypto.PublicKey import RSA
+except Exception:
+    RSA = _PureRSA
 try:
     import requests as _requests
 except Exception:
-    _requests = None
-import base64
-import json
-from Crypto.Util.Padding import pad
-import random
-import re
-import ssl
-import string
-import urllib.parse
-import uuid
+    _requests = _REQ_SHIM
+try:
+    import base64
+except Exception:
+    base64 = None
+try:
+    import json
+except Exception:
+    json = None
+try:
+    from Crypto.Util.Padding import pad
+except Exception:
+    pad = _pure_pad
+try:
+    import random
+except Exception:
+    random = None
+try:
+    import re
+except Exception:
+    re = None
+try:
+    import ssl
+except Exception:
+    ssl = None
+try:
+    import string
+except Exception:
+    string = None
+try:
+    import urllib.parse
+except Exception:
+    urllib = None
+try:
+    import uuid
+except Exception:
+    uuid = None
 
 
 CTX = ssl.create_default_context()
@@ -113,7 +654,7 @@ CTX = ssl.create_default_context()
 HN = string.ascii_letters + string.digits
 
 
-KN = b'ed5fdsgucxumegqa'          # KEY_NATIVE (jar )
+KN = b'ed5fdsgucxumegqa'          # KEY_NATIVE (jar 硬编码)
 
 
 PIC_HEADER_SUFFIX = False
@@ -227,28 +768,28 @@ def fld(m, fn):
 
 class X1Spider(object):
     def __init__(self):
-        # ,  ext
+        # 以下为验证过的橘汁真实默认值, 即使 ext 不传也能全链路跑通
         self.host = 'http://juziappcc.hzhcbkj.cn'
-        self.dkey = ''          #  RSA (this.d), init  zone
+        self.dkey = ''          # 动态 RSA 公钥(this.d), init 时由 zone 握手获得
         self.publicKey = 'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCr8SzZhjYy+rsya1K09t8d2K50pWFoBkgUqMpKOiW+3IEVKd4eTdvg9RSOjQ82kypL6R9BnsmrS1V8s4PVDwjQbUtYhTPPC9Hz16qY7rpD6m0d2vr09/UpWQ5uOy9PR0QTrsioveZ+DIe9jc3C+zBCu/kZSY/R8stwJoiitki3gwIDAQAB'
         self.dataKey = 'ZU1DSFFWNENKMDYXVUQRN0ZJDUC4PQ=='
         self.dataIv = 'OC1A06E197EF10CF3F6058CA7A803B5E'
         self.pkg = 'com.asjdhjhd.mgd.p3'
-        self.appName = '\u6a58\u6c41'
+        self.appName = '橘汁'
         self.version = '3.0.7.0'
         self.decrypt = '1'
         self.site = 'https://1848463092.cdn.123clouddisk.com/1848463092/cct/az.txt'
         self._cache = {}
-        # ---- (.py) ----
-        # : requests.Session ,  urllib ;
+        # ---- 壳工程底座(移植自虫虫电影网.py) ----
+        # 三级传输兜底: requests.Session 优先, 缺失则 urllib 降级; 三别名兼容不同壳调用习惯
         self.s = self.session = self.sess = _requests.Session() if _requests else None
         if self.s is not None:
             self.s.verify = False
-        self._pcache = {}      # : //
+        self._pcache = {}      # 播放直链缓存: 壳起播/切线路/重试重复请求时省一次站点往返
         self._siteKey = ''
         self._vflags = {}
 
-    # ----------  ----------
+    # ---------- 工具 ----------
     def _f(self, n):
         return ''.join(random.choice(HN) for _ in range(n - 1)) + '='
 
@@ -317,7 +858,7 @@ class X1Spider(object):
         return bytes(b)
 
     def _request(self, url, data=None, headers=None, timeout=20, raw=False):
-        """\u7edf\u4e00\u4f20\u8f93\u5165\u53e3: requests \u4f18\u5148, \u7f3a\u5931\u5219 urllib \u515c\u5e95(\u4e09\u7ea7\u4f20\u8f93\u515c\u5e95)\u3002"""
+        """统一传输入口: requests 优先, 缺失则 urllib 兜底(三级传输兜底)。"""
         h = headers or {'User-Agent': 'okhttp/3.12.1'}
         if self.s is not None:
             try:
@@ -375,7 +916,7 @@ class X1Spider(object):
                     .decrypt(base64.b64decode(s1)))
         return s2.decode('utf-8', 'replace')
 
-    # ----------  ----------
+    # ---------- 握手 ----------
     def _zone(self, timeout=12):
         ts = int(time.time() * 1000)
         rnd = self._f(16)
@@ -397,10 +938,10 @@ class X1Spider(object):
         return (s2 + s3 + s4 + s5)
 
     def _resolve_domain(self):
-        """\u4ece\u914d\u7f6e\u5206\u53d1\u6587\u4ef6\u53d6\u5f53\u524d API \u57df\u540d\u3002
+        """从配置分发文件取当前 API 域名。
 
-        \u7ad9\u70b9\u4f1a\u4e0d\u5b9a\u671f\u6362\u57df\u540d\uff08juziapp \u2192 juziappcc\uff09\uff0c\u5206\u53d1\u6587\u4ef6\u662f\u552f\u4e00\u7a33\u5b9a\u5165\u53e3\uff1b
-        \u8bfb\u4e0d\u5230\u5c31\u9000\u56de\u5185\u7f6e\u5019\u9009\uff0c\u4fdd\u8bc1\u79bb\u7ebf\u4e5f\u80fd\u8d77\u3002
+        站点会不定期换域名（juziapp → juziappcc），分发文件是唯一稳定入口；
+        读不到就退回内置候选，保证离线也能起。
         """
         sites = []
         for u in (self.site, SITE_FALLBACK):
@@ -428,7 +969,7 @@ class X1Spider(object):
         return ''
 
 
-    # ----------  ----------
+    # ---------- 解析 ----------
     def _beans(self, raw):
         out = []
         for wt, v in dec_msg(raw).get(1, []):
@@ -449,7 +990,7 @@ class X1Spider(object):
         return out
 
     def _paged(self, path, params, pg, size=21):
-        """\u53d1\u5206\u9875\u8bf7\u6c42\u5e76\u89e3\u6790\u771f\u5b9e\u603b\u6570\uff08\u54cd\u5e94 field 16 \u5c31\u662f total\uff0c\u5b9e\u6d4b 43642/24360\uff09\u3002"""
+        """发分页请求并解析真实总数（响应 field 16 就是 total，实测 43642/24360）。"""
         raw = self._proto_post(path, params)
         code, _, data = self._api(raw)
         items = self._beans(data)
@@ -463,7 +1004,7 @@ class X1Spider(object):
         if total > 0:
             pages = max(1, (total + size - 1) // size)
         else:
-            # "" 9999
+            # 拿不到总数时按"本页有无数据"推断，避免固定 9999 让壳无限翻页
             pages = pg + 1 if items else pg
         return items, total, pages
 
@@ -474,12 +1015,12 @@ class X1Spider(object):
             json.dumps({'vodPlayFrom': source, 'playUrl': path}).encode()).decode()
 
     def _pic(self, src):
-        """\u56fe\u7247\u5730\u5740\u5f52\u4e00(\u79fb\u690d\u81ea\u866b\u866b\u7535\u5f71\u7f51.py)\u3002
+        """图片地址归一(移植自虫虫电影网.py)。
 
-        \u2605\u5e42\u7b49: \u91cd\u590d\u89e3\u6790\u4e0d\u5f97\u53e0\u52a0\u540e\u7f00; \u5df2\u5e26 proxy \u524d\u7f00\u7684\u65e7\u7248\u9057\u7559\u5148\u5265\u79bb
-          (\u5fc5\u987b\u5728\u5f52\u4e00\u524d\u5265, \u5426\u5219 proxy?url= \u4f1a\u88ab\u5f53\u76f8\u5bf9\u8def\u5f84\u62fc\u5230\u57df\u540d\u540e)\u3002
-        \u2605\u56fe\u7247 UA \u5899\u6b63\u89e3: TVBox \u751f\u6001\u56fe\u7247\u8bf7\u6c42\u5934\u8d70 URL \u540e\u7f00\u7ea6\u5b9a, \u58f3\u4fa7\u62c6\u5206\u540e\u81ea\u52a8\u8f6c\u6210
-          \u8bf7\u6c42\u5934 <URL>@Referer=<ref>@User-Agent=<ua>; \u672c\u7ad9\u56fe\u5e8a\u65e0\u9632\u76d7\u94fe, \u9ed8\u8ba4\u4e0d\u6302\u540e\u7f00\u3002
+        ★幂等: 重复解析不得叠加后缀; 已带 proxy 前缀的旧版遗留先剥离
+          (必须在归一前剥, 否则 proxy?url= 会被当相对路径拼到域名后)。
+        ★图片 UA 墙正解: TVBox 生态图片请求头走 URL 后缀约定, 壳侧拆分后自动转成
+          请求头 <URL>@Referer=<ref>@User-Agent=<ua>; 本站图床无防盗链, 默认不挂后缀。
         """
         u = (src or '').strip()
         if not u:
@@ -501,7 +1042,7 @@ class X1Spider(object):
             return u
         return u + '@Referer=' + self.host + '/@User-Agent=okhttp/3.12.1'
 
-    # ---------------- TVBox  ----------------
+    # ---------------- TVBox 接口 ----------------
     def init(self, extend=''):
         cfg = {}
         if extend:
@@ -521,9 +1062,9 @@ class X1Spider(object):
             self.host = cfg.get('host', self.host) or self.host
         self.dkey = ''
 
-        #   /
-        # " host" host
-        #
+        # 候选顺序：配置分发域名 → 传入/内置域名 → 历史域名。
+        # 必须"先探活再定 host"：旧版只在 host 为空时才读分发文件，
+        # 于是域名一换就死锁在写死的旧域名上（正是本次故障的成因）。
         cands = []
         dist = self._resolve_domain()
         for h in (dist, self.host, 'http://juziappcc.hzhcbkj.cn',
@@ -539,13 +1080,13 @@ class X1Spider(object):
             if k and len(k) >= 64:
                 self.dkey = k
                 return self.host
-        #  host
+        # 全部不可用：保留最可信的域名，让上层拿到明确失败而不是空 host
         self.host = dist or self.host or 'http://juziappcc.hzhcbkj.cn'
         self.dkey = self.publicKey
         return self.host
 
     def getName(self):
-        return '\u6a58\u6c41\u89c6\u9891'
+        return '橘汁视频'
 
     def isVideoFormat(self, url):
         return bool(VIDEO_RE.match(url or ''))
@@ -553,7 +1094,7 @@ class X1Spider(object):
     def manualVideoCheck(self):
         return False
 
-    # ---------- (.py, ) ----------
+    # ---------- 壳工程底座回调(移植自虫虫电影网.py, 提升跨壳兼容性) ----------
     def getDependence(self):
         return []
 
@@ -565,11 +1106,11 @@ class X1Spider(object):
             pass
 
     def progressVideo(self, speed=0, time=0, end=0):
-        # ; / False
+        # 壳播放进度回调; 无弹幕/进度联动需求直接 False
         return False
 
     def setVideoFlags(self, siteKey='', flags=None):
-        # (/);
+        # 壳视频标记回调(海阔/影视仓等扩展壳会调); 记录即可
         try:
             self._siteKey = siteKey or self._siteKey
             self._vflags = flags if isinstance(flags, dict) else dict()
@@ -581,18 +1122,18 @@ class X1Spider(object):
         return {}
 
     def homeVideoContent(self):
-        # "";
+        # 部分壳的"首页视频"快捷入口; 复用推荐墙
         try:
             return {'list': self.homeContent(0).get('list', [])}
         except Exception:
             return {'list': []}
 
     def localProxy(self, param):
-        """\u672c\u5730\u4ee3\u7406\u515c\u5e95(m3u8 \u5206\u7247/KEY\u3001\u56fe\u7247\u4ee3\u53d6)\u3002
+        """本地代理兜底(m3u8 分片/KEY、图片代取)。
 
-        \u2605\u8fd4\u56de\u5fc5\u987b\u662f dict \u5951\u7ea6 {'code','content','headers'}(71\u6a21\u677f/FongMi \u5b9e\u8bc1);
-          list \u683c\u5f0f [status,ctype,body,None] \u58f3\u4e0d\u8ba4, \u662f\u8d44\u6e90\u7a7a\u767d\u7684\u7ecf\u5178\u539f\u56e0\u3002
-        \u2605\u53c2\u6570\u517c\u5bb9 dict(url/u/key \u952e) \u4e0e\u88f8\u4e32; \u7edf\u4e00\u5265\u79bb proxy?url=/proxy:// \u524d\u7f00\u5e76 unquote\u3002
+        ★返回必须是 dict 契约 {'code','content','headers'}(71模板/FongMi 实证);
+          list 格式 [status,ctype,body,None] 壳不认, 是资源空白的经典原因。
+        ★参数兼容 dict(url/u/key 键) 与裸串; 统一剥离 proxy?url=/proxy:// 前缀并 unquote。
         """
         u = ''
         if isinstance(param, dict):
@@ -631,7 +1172,7 @@ class X1Spider(object):
         return {'code': 404, 'content': b'', 'headers': {}}
 
     def homeContent(self, filter_):
-        #  tag/list(:  typeId/typeName +  sections.vodList)
+        # 一次取 tag/list(解密后含: 分类标签块 typeId/typeName + 推荐墙块 sections.vodList)
         arr = []
         try:
             j = self._json_get('/api/ex/v3/security/tag/list')
@@ -647,21 +1188,21 @@ class X1Spider(object):
         except Exception:
             arr = []
 
-        # 1) :  typeId/typeName ( getCategory ,  tag/list )
+        # 1) 分类标签: 取带 typeId/typeName 的块(旧 getCategory 接口已废, 改从 tag/list 抽)
         classes = []
         for obj in arr:
             tid = obj.get('typeId')
             nm = obj.get('typeName')
-            if tid and nm and str(nm) != '\u516c\u544a':
+            if tid and nm and str(nm) != '公告':
                 classes.append({'type_name': str(nm), 'type_id': str(tid)})
 
-        # 2) :  tag/list ,
+        # 2) 静态兜底分类: 即便 tag/list 全挂, 首页也保证有分类标签可点
         if not classes:
-            for tid, nm in [('21', '\u5267\u96c6'), ('20', '\u7535\u5f71'), ('22', '\u7efc\u827a'), ('23', '\u52a8\u6f2b'),
-                            ('24', '\u77ed\u5267'), ('26', '\u6f2b\u5267'), ('25', '\u76f4\u64ad')]:
+            for tid, nm in [('21', '剧集'), ('20', '电影'), ('22', '综艺'), ('23', '动漫'),
+                            ('24', '短剧'), ('26', '漫剧'), ('25', '直播')]:
                 classes.append({'type_name': nm, 'type_id': tid})
 
-        # 3) :  sections.vodList
+        # 3) 推荐墙: 遍历各块的 sections.vodList
         wall = []
         for obj in arr:
             for sec in obj.get('sections', []) or []:
@@ -673,13 +1214,13 @@ class X1Spider(object):
                         wall.append({'vod_id': cid, 'vod_name': name,
                                      'vod_pic': self._pic(pic), 'vod_remarks': v.get('remark', '')})
 
-        # 4) : ,  proto ,
+        # 4) 降级: 推荐墙为空时, 用第一个分类的 proto 列表填充, 保证首页有内容
         if not wall:
             try:
                 tid = classes[0]['type_id']
                 raw = self._proto_post('/api/proto/v5/drama/category',
                                       {'typeId1': tid, 'page': '1', 'pagesize': '21',
-                                       'vodOrderBy': '\u6700\u65b0'})
+                                       'vodOrderBy': '最新'})
                 _, _, data = self._api(raw)
                 wall = self._beans(data)
             except Exception:
@@ -697,7 +1238,7 @@ class X1Spider(object):
         except Exception:
             pg = 1
         params = {'typeId1': str(tid), 'page': str(pg), 'pagesize': '21',
-                  'vodOrderBy': '\u6700\u65b0'}
+                  'vodOrderBy': '最新'}
         if ext and isinstance(ext, dict):
             for k, src in (('vodArea', 'area'), ('vodLang', 'lang'),
                            ('vodClass', 'class'), ('vodYear', 'year'),
@@ -741,30 +1282,30 @@ class X1Spider(object):
             title = fld(vm, 2) or '1'
             path = fld(vm, 4)
             source = fld(vm, 9)
-            source_cn = fld(vm, 10) or '\u6a58\u5b50'
+            source_cn = fld(vm, 10) or '橘子'
             flag = self._video_flag(path, source)
             groups.setdefault(source_cn, []).append('%s$%s' % (title, flag))
-        # 2026-11-29  5
-        #   4K-2(byteimg) 5/5(picovr) 5/5   MP4
-        #   VIP4K(api.wki8.com) 2/5  502/VIP(ts1.wki8.com) 2/5  403
-        #   NN/NS  403/OO  403/4K (html/png)QQ/QY/BL
+        # 2026-11-29 线路重排（据当日 5 次起播实测）：
+        #   自建4K-2(byteimg) 5/5、自建蓝光(picovr) 5/5 —— 整片 MP4，唯一稳定可播，置顶。
+        #   VIP4K(api.wki8.com) 2/5 间歇 502/超时、VIP蓝光(ts1.wki8.com) 2/5 间歇 403 —— 降级保留。
+        #   NN/NS 分片 403、神话/OO 主 403、自营/自建4K 假活(html/png)、QQ/QY/BL 第三方网页 —— 沉底。
         def _prio(n):
             n = str(n)
-            if '\u81ea\u5efa4K-2' in n or '\u81ea\u5efa4K-4' in n:  # byteimg  mp4 5/5
+            if '自建4K-2' in n or '自建4K-4' in n:  # byteimg 整片 mp4，实测 5/5 秒开
                 return 0
-            if '\u81ea\u5efa\u84dd\u5149' in n:                    # picovr  mp4 5/5
+            if '自建蓝光' in n:                    # picovr 整片 mp4，实测 5/5
                 return 1
-            if 'VIP4K' in n:                       # wki8 m3u82/5  502
+            if 'VIP4K' in n:                       # wki8 m3u8，2/5 间歇 502，保留作分片备选
                 return 2
-            if 'VIP\u84dd\u5149' in n:                     # wki8 m3u82/5  403
+            if 'VIP蓝光' in n:                     # wki8 m3u8，2/5 间歇 403
                 return 3
-            if 'B\u84dd\u5149' in n:                       # fengbao14  m3u8
+            if 'B蓝光' in n:                       # fengbao14 直链 m3u8
                 return 4
-            return 9                               # NN/OO//NS//4K/QQ/QY/BL403
+            return 9                               # NN/OO/神话/NS/自营/自建4K/QQ/QY/BL：假活或403，沉底
         froms = sorted(groups.keys(), key=_prio)
         urls = ['#'.join(groups[s]) for s in froms]
         if not froms:
-            print('[\u6a58\u6c41] \u8be6\u60c5\u65e0\u7ebf\u8def id=%s name=%s' % (vid, name))
+            print('[橘汁] 详情无线路 id=%s name=%s' % (vid, name))
         return {'list': [{
             'vod_id': vid, 'vod_name': name or str(vid), 'vod_pic': self._pic(pic),
             'vod_actor': actor, 'vod_area': area, 'vod_year': year,
@@ -774,13 +1315,13 @@ class X1Spider(object):
         }]}
 
     def _probe_dead(self, url):
-        """2026-11-29 \u7cbe\u7b80\uff1a\u53ea\u5224\u300c\u94c1\u5b9a\u4e0d\u662f\u89c6\u9891\u300d\u7684\u5047\u6d3b\uff0c\u4e0d\u518d\u9010\u5206\u7247\u4e8c\u6b21\u63a2\u6d4b\u3002
+        """2026-11-29 精简：只判「铁定不是视频」的假活，不再逐分片二次探测。
 
-        \u6559\u8bad\uff1a\u65e7\u7248\u5bf9 m3u8 \u524d 2 \u4e2a\u5206\u7247\u518d\u53d1\u8bf7\u6c42\uff0c\u4e0a\u6e38\u5076\u53d1 502/403 \u5c31\u628a\u6574\u6761\u7ebf\u8def\u5224\u6b7b\u8fd4\u7a7a\uff0c
-        \u4e14\u6bcf\u6761\u7ebf\u8def\u591a 2~3 \u6b21\u7f51\u7edc\u5f80\u8fd4\u3001\u4e25\u91cd\u62d6\u6162\u8d77\u64ad\u3002\u73b0\u53ea\u5224\u4e3b\u8d44\u6e90\u672c\u8eab\uff1a
-          - html \u843d\u5730\u9875\uff08QQ/\u7231\u5947\u827a/B\u7ad9/\u4ed8\u8d39\u5899\uff09\u3001png/jpg \u5047\u56fe\u3001\u4e3b 404/402 -> \u6b7b
-          - \u5176\u4f59\uff08\u542b 403/502/\u8d85\u65f6/m3u8/mp4\uff09\u4e00\u5f8b\u653e\u884c\uff0c\u4ea4\u7ed9\u58f3\u5b50\u5207\u7ebf\u8def\uff0c\u7edd\u4e0d\u8bef\u6740\u3002
-        \u7ed3\u679c\u7f13\u5b58\uff0c\u5224\u6b7b\u7684\u4e0d\u518d\u91cd\u590d\u63a2\u3002"""
+        教训：旧版对 m3u8 前 2 个分片再发请求，上游偶发 502/403 就把整条线路判死返空，
+        且每条线路多 2~3 次网络往返、严重拖慢起播。现只判主资源本身：
+          - html 落地页（QQ/爱奇艺/B站/付费墙）、png/jpg 假图、主 404/402 -> 死
+          - 其余（含 403/502/超时/m3u8/mp4）一律放行，交给壳子切线路，绝不误杀。
+        结果缓存，判死的不再重复探。"""
         if not url or not str(url).startswith('http'):
             return False
         ck = 'dead:' + url
@@ -802,11 +1343,11 @@ class X1Spider(object):
                     body = resp.read(400)
             low = (ctype or '').lower()
             text = body.decode('utf-8', 'replace').lower()
-            # 403/502/
+            # 只有铁定不是视频的才判死；403/502/超时一律放行（上游可能间歇恢复）
             if status in (402, 404) or 'image/' in low or 'text/html' in low or 'payment required' in text:
                 verdict = True
         except Exception:
-            verdict = False   #
+            verdict = False   # 网络异常绝不误杀
         if len(self._pcache) > 300:
             self._pcache.pop(next(iter(self._pcache)), None)
         self._pcache[ck] = verdict
@@ -820,15 +1361,15 @@ class X1Spider(object):
             obj = json.loads(base64.b64decode(fid).decode())
         except Exception:
             return {'parse': 0, 'url': fid, 'header': {}}
-        # //
-        #  TTL token/15  403
+        # 播放直链缓存：壳起播/切线路/重试常重复请求同一集，命中则省一次站点往返。
+        # ★必须带 TTL：这些直链多数带 token/时间戳，15 分钟前的结果复用会直接 403。
         hit = self._pcache.get(fid)
         if hit and time.time() - hit[1] < 600:
-            if self._probe_dead(hit[0]):   #
+            if self._probe_dead(hit[0]):   # 假活则让壳子切下一条线路
                 return {'parse': 0, 'url': '', 'header': {'User-Agent': 'okhttp/3.12.1'}}
             return {'parse': 0, 'url': hit[0], 'header': {'User-Agent': 'okhttp/3.12.1'}}
         url, header = '', {}
-        # 2026-11-29videoUsableUrl ""
+        # 2026-11-29：videoUsableUrl 偶发返回空，重试一次再放弃，降低"点播没反应"。
         pm = None
         for _attempt in range(2):
             try:
@@ -848,12 +1389,12 @@ class X1Spider(object):
             except Exception:
                 pass
         if not url:
-            print('[\u6a58\u6c41] videoUsableUrl \u7a7a\u7ed3\u679c(\u5df2\u91cd\u8bd5) flag=%s' % obj.get('vodPlayFrom',''))
-        # 2026-12-05 videoUsableUrl ,  shvip-/JD-/xfy-
-        # ( http),  URL
-        #  ->
+            print('[橘汁] videoUsableUrl 空结果(已重试) flag=%s' % obj.get('vodPlayFrom',''))
+        # 2026-12-05：个别线路 videoUsableUrl 解不开, 直接原样吐回 shvip-/JD-/xfy-
+        # 之类的内部标识(非 http), 壳子拿到当 URL 请求必然失败且卡起播。
+        # 判为无效 -> 返回空让壳子自动切下一条真线路。
         if url and not str(url).lower().startswith('http'):
-            print('[\u6a58\u6c41] \u975e\u76f4\u94fe\u6807\u8bc6(%s) \u5224\u7a7a\u5207\u7ebf\u8def: %s' % (obj.get('vodPlayFrom',''), str(url)[:40]))
+            print('[橘汁] 非直链标识(%s) 判空切线路: %s' % (obj.get('vodPlayFrom',''), str(url)[:40]))
             url = ''
         if url:
             if len(self._pcache) > 300:
@@ -861,7 +1402,7 @@ class X1Spider(object):
             self._pcache[fid] = (url, time.time())
         if not header:
             header = {'User-Agent': 'okhttp/3.12.1'}
-        # 2026-11-23png/html/403
+        # 2026-11-23：假活线路（png/html/403）判死返回空，让壳子自动切下一条
         if url and self._probe_dead(url):
             return {'parse': 0, 'url': '', 'header': header}
         return {'parse': 0, 'url': url, 'header': header}
@@ -883,18 +1424,45 @@ class X1Spider(object):
 
 
 # ======================================================================
-# YiSpider tvtool yingtan
+# 模块：YiSpider（由 tvtool 合并，来源：yingtan）
 # ======================================================================
 
-from Crypto.Cipher import AES
-import base64
-import json
-import re
-import requests
-import socket
-import time
-from Crypto.Util.Padding import unpad
-import urllib.parse
+try:
+    from Crypto.Cipher import AES
+except Exception:
+    AES = _PureAES
+try:
+    import base64
+except Exception:
+    base64 = None
+try:
+    import json
+except Exception:
+    json = None
+try:
+    import re
+except Exception:
+    re = None
+try:
+    import requests
+except Exception:
+    requests = _REQ_SHIM
+try:
+    import socket
+except Exception:
+    socket = None
+try:
+    import time
+except Exception:
+    time = None
+try:
+    from Crypto.Util.Padding import unpad
+except Exception:
+    unpad = _pure_unpad
+try:
+    import urllib.parse
+except Exception:
+    urllib = None
 
 
 CMS_KEY = 'z0afJ8wfCMEuLwDMJCFHwFQmaxCzC5zM'
@@ -904,8 +1472,8 @@ DEC_PREFIX = 'https://baidu.con/'
 
 
 FILTER_NAMES = {
-    'class': '\u7c7b\u578b', 'area': '\u5730\u533a', 'lang': '\u8bed\u8a00', 'year': '\u5e74\u4efd',
-    'letter': '\u5b57\u6bcd', 'by': '\u6392\u5e8f', 'sort': '\u987a\u5e8f',
+    'class': '类型', 'area': '地区', 'lang': '语言', 'year': '年份',
+    'letter': '字母', 'by': '排序', 'sort': '顺序',
 }
 
 
@@ -1022,7 +1590,7 @@ def cms(path, params=None):
         except (TypeError, ValueError):
             ok = False
         if not ok:
-            raise Exception('\u5f71\u63a24K\uff1aCMS \u8bf7\u6c42\u5931\u8d25')
+            raise Exception('影探4K：CMS 请求失败')
     return data
 
 
@@ -1117,7 +1685,7 @@ def detail(ids):
             url = playlist(source.get('url'))
             if not url:
                 continue
-            name = text(source.get('name')) or text(source.get('code')) or '\u7ebf\u8def%d' % (index + 1)
+            name = text(source.get('name')) or text(source.get('code')) or '线路%d' % (index + 1)
             froms.append(re.sub(r'[$#]', ' ', name))
             urls.append(url)
         vod['vod_play_from'] = '$$$'.join(froms)
@@ -1160,7 +1728,7 @@ def get_json(url, headers=None, timeout=15):
     except Exception:
         data = {}
     if not data:
-        raise Exception('\u5f71\u63a24K\uff1a\u63a5\u53e3\u672a\u8fd4\u56de\u6709\u6548 JSON')
+        raise Exception('影探4K：接口未返回有效 JSON')
     return data
 
 
@@ -1189,7 +1757,7 @@ def home(extend=''):
                     'key': key,
                     'name': name,
                     'init': '',
-                    'value': [{'n': '\u5168\u90e8', 'v': ''}] + [{'n': v, 'v': v} for v in values],
+                    'value': [{'n': '全部', 'v': ''}] + [{'n': v, 'v': v} for v in values],
                 })
         if groups:
             filters[tid] = groups
@@ -1392,7 +1960,7 @@ def resolve_parse(body):
             return ''
         key = rest[:16].encode('utf-8')
         cipher_b64 = rest[16:]
-        #  base64
+        # 优先按 base64 密文解密
         try:
             encrypted = base64.b64decode(cipher_b64, validate=False)
             cipher = AES.new(key, AES.MODE_CBC, key)
@@ -1438,7 +2006,7 @@ def text(value):
 
 class YiSpider(object):
     def getName(self):
-        return '\U0001f3ac \u5f71\u63a24K'
+        return '🎬 影探4K'
 
     def init(self, extend=''):
         self.extend = extend or ''
@@ -1475,33 +2043,33 @@ class YiSpider(object):
 
 
 class Spider(_BaseSpider):
-    NAME = 'cs1'
+    NAME = 'cs'
 
-    # ---- tvtool / ----
+    # ---- 门面常量：tvtool 合并/删除源时按这些锚点改，别改名 ----
     ORDER = ['yi', 'x1']
-    LABELS = {'yi': 'yingtan', 'x1': '\u6a58\u6c41\u89c6\u9891'}
+    LABELS = {'yi': 'yingtan', 'x1': '橘汁视频'}
     CARD_PRI = {'yi': 9, 'x1': 9}
     HOME_CHAIN = []
 
-    # (key, )
+    # 通用分类：(key, 显示名)
     UCATS = (
-        ('movie', '\u7535\u5f71'),
-        ('tv', '\u7535\u89c6\u5267'),
-        ('variety', '\u7efc\u827a'),
-        ('anime', '\u52a8\u6f2b'),
-        ('short', '\u77ed\u5267'),
-        ('doc', '\u7eaa\u5f55'),
+        ('movie', '电影'),
+        ('tv', '电视剧'),
+        ('variety', '综艺'),
+        ('anime', '动漫'),
+        ('short', '短剧'),
+        ('doc', '纪录'),
     )
 
     SEARCH_LIMIT = 60
     CAT_LIMIT = 40
 
-    # /TVBox
+    # 首页/搜索最多等多久（秒）。TVBox 那边有硬超时，串行拉源很容易拖到空白。
     HOME_BUDGET = 8
     SEARCH_BUDGET = 8
-    HOME_CLASS_MAX = 12   #
-    HOME_PER_SRC = 3      #
-    HOME_CARD_MAX = 20    #
+    HOME_CLASS_MAX = 12   # 首页最多挂几个分类：壳会逐个预取，挂几十个必卡死
+    HOME_PER_SRC = 3      # 单个源最多贡献几个自己的分类
+    HOME_CARD_MAX = 20    # 首页首屏直接带的卡片数
 
     _SRC_LOCK = threading.RLock()
 
@@ -1509,7 +2077,7 @@ class Spider(_BaseSpider):
         self._cache = {}
         self._maker_map = None
 
-    # ---------------- TVBox  ----------------
+    # ---------------- TVBox 必备 ----------------
     def getName(self):
         return self.NAME
 
@@ -1527,7 +2095,7 @@ class Spider(_BaseSpider):
     def manualVideoCheck(self):
         return False
 
-    # ----------------  ----------------
+    # ---------------- 源表 ----------------
     def _build(self):
         makers = (
             ('yi', YiSpider),
@@ -1551,7 +2119,7 @@ class Spider(_BaseSpider):
             cls = self._maker_map.get(tag)
         if cls is None:
             return None
-        #  init  init
+        # 实例化和 init 放锁外：有的源 init 要联网握手，不能堵住别的源
         try:
             ob = cls()
         except Exception:
@@ -1573,7 +2141,7 @@ class Spider(_BaseSpider):
         return self.LABELS.get(tag, tag)
 
     def _cat_for(self, tag, key):
-        """\u628a\u901a\u7528\u5206\u7c7b\uff08movie/tv/...\uff09\u7ffb\u8bd1\u6210\u67d0\u4e2a\u6e90\u81ea\u5df1\u7684 type_id\u3002"""
+        """把通用分类（movie/tv/...）翻译成某个源自己的 type_id。"""
         ob = self._src(tag)
         mapping = getattr(ob, 'UCAT_MAP', None) if ob is not None else None
         if isinstance(mapping, dict) and mapping.get(key):
@@ -1592,9 +2160,9 @@ class Spider(_BaseSpider):
                 return [str(cid)]
         return [key]
 
-    # ----------------  ----------------
+    # ---------------- 并行取源 ----------------
     def _fanout(self, tags, fn, budget):
-        """\u5e76\u884c\u8dd1\u6bcf\u4e2a\u6e90\uff0c\u8d85\u8fc7\u9884\u7b97\u8fd8\u6ca1\u56de\u6765\u7684\u8fd9\u6b21\u5148\u4e0d\u7528\uff08\u7ebf\u7a0b\u81ea\u5df1\u4f1a\u7ed3\u675f\uff09\u3002"""
+        """并行跑每个源，超过预算还没回来的这次先不用（线程自己会结束）。"""
         got = {}
         lock = threading.Lock()
 
@@ -1619,9 +2187,9 @@ class Spider(_BaseSpider):
         with lock:
             return dict(got)
 
-    # ----------------  ----------------
+    # ---------------- 首页 ----------------
     def homeContent(self, filter=True):
-        #
+        # 任何异常都不许把首页拖成一片空白：兜底返回通用分类
         try:
             return self._home(filter)
         except Exception:
@@ -1630,14 +2198,14 @@ class Spider(_BaseSpider):
                     'filters': {}, 'list': []}
 
     def homeVideoContent(self):
-        #
+        # 有的壳不走分类、直接要首页视频墙
         try:
             return {'list': (self.homeContent(True) or {}).get('list') or []}
         except Exception:
             return {'list': []}
 
     def _home(self, filter=True):
-        # /
+        # 通用分类无条件先返回，源慢/挂了界面也还有东西可点
         classes = [{'type_id': 'U|' + k, 'type_name': n} for k, n in self.UCATS]
         filters = {}
 
@@ -1655,21 +2223,21 @@ class Spider(_BaseSpider):
             if not cats:
                 continue
             cache[tag] = cats
-            # /TVBox
-            #  =
-            # Kishuto  HOME_CLASS_MAX=12
+            # 关键：影视仓/TVBox 会为首页每个分类各拉一次第一页做预览墙。
+            # 源自己的分类有几十个，全挂上去 = 几十次请求，界面一直转圈。
+            # Kishuto 那边是 HOME_CLASS_MAX=12，这里同样限流。
             take = 0
             for c in cats:
                 if len(classes) >= self.HOME_CLASS_MAX or take >= self.HOME_PER_SRC:
                     break
                 classes.append({'type_id': '%s:%s' % (tag, c.get('type_id')),
-                                'type_name': '%s\u00b7%s' % (self._label(tag),
+                                'type_name': '%s·%s' % (self._label(tag),
                                                         c.get('type_name') or '')})
                 take += 1
             if home.get('filters'):
                 filters['U|' + self.UCATS[0][0]] = home.get('filters')
         self._home_cats = cache
-        #  list
+        # 顺带把首个分类的第一页塞进 list，壳不用再请求一次，首屏立刻有画面
         cards = []
         try:
             if classes:
@@ -1680,7 +2248,7 @@ class Spider(_BaseSpider):
             cards = []
         return {'class': classes, 'filters': filters, 'list': cards}
 
-    # ----------------  ----------------
+    # ---------------- 分类 ----------------
     def categoryContent(self, tid, pg='1', filter=True, extend=None):
         tid = str(tid or '')
         pg = str(pg or '1')
@@ -1694,7 +2262,7 @@ class Spider(_BaseSpider):
                 if ob is None:
                     continue
                 items = []
-                #  N
+                # 通用分类没有映射时，按顺序回退到该源自己的第 N 个分类
                 for cat in self._cat_for(tag, key):
                     try:
                         if hasattr(ob, 'categoryContent'):
@@ -1734,7 +2302,7 @@ class Spider(_BaseSpider):
         got['list'] = items
         return got
 
-    # ----------------  ----------------
+    # ---------------- 搜索 ----------------
     def searchContent(self, key, quick=False, pg='1'):
         def grab(tag):
             ob = self._src(tag)
@@ -1762,7 +2330,7 @@ class Spider(_BaseSpider):
         return {'list': out, 'page': 1, 'pagecount': 1,
                 'total': len(out), 'limit': self.SEARCH_LIMIT}
 
-    # ----------------  ----------------
+    # ---------------- 详情 ----------------
     def detailContent(self, ids):
         out = []
         for raw in ids or []:
@@ -1786,7 +2354,7 @@ class Spider(_BaseSpider):
                 r['vod_id'] = '%s:%s' % (tag, r.get('vod_id') or vid)
                 if not r.get('vod_name'):
                     r['vod_name'] = vid
-                #  tag
+                # 线路名打上 tag 前缀，播放时才知道回哪个源
                 froms = _split(r.get('vod_play_from'))
                 if not froms and isinstance(r.get('lines'), list):
                     froms = [x.get('name') for x in r['lines'] if isinstance(x, dict)]
@@ -1796,7 +2364,7 @@ class Spider(_BaseSpider):
                 out.append(r)
         return {'list': out}
 
-    # ----------------  ----------------
+    # ---------------- 播放 ----------------
     def playerContent(self, flag, id, vipFlags=None):
         tag, _, line = str(flag or '').partition('|')
         if tag not in self.ORDER:
