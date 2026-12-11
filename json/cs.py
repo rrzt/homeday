@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ============================================================================
 #  hb —— 合并门面
-#  由 tvtool 生成（模板版本 0.7）。这是一个"空门面"：本身没有任何源，
+#  由 tvtool 生成（模板版本 0.8）。这是一个"空门面"：本身没有任何源，
 #  先把源合并进来，再拿去 TVBox 里用。
 #
 #  结构：
@@ -35,10 +35,6 @@ import traceback
 import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin
-import code
-import site
-import string
-import uuid
 
 try:
     import requests
