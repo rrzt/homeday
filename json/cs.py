@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181459'
+CODE_VERSION = '20261117.181460'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -239,6 +239,39 @@ _CACHE = {}
 _CACHE_LOCK = threading.Lock()
 _UPD = {}                 # 自更新运行状态（一次进程只跑一次）
 _TITLE_MEMO = {}          # vod_id -> 片名：个别源详情只回数字 id，补线路要靠它
+_SRC_IDX = {}                 # 片名(归一) -> {源tag: 时间}，给列表卡片算「N源」
+_SRC_IDX_LOCK = threading.Lock()
+
+
+def _idx_put(base, tags):
+    """记下「这个片名有哪几个源确认过」（详情/搜索/分类任何一处看到都算）。"""
+    b = str(base or '').strip()
+    ts = [t for t in (tags or []) if t]
+    if not b or not ts:
+        return
+    try:
+        with _SRC_IDX_LOCK:
+            cur = _SRC_IDX.setdefault(b, {})
+            now = time.time()
+            for t in ts:
+                cur[t] = now
+            if len(_SRC_IDX) > 2000:
+                drop = sorted(_SRC_IDX,
+                              key=lambda x: max(_SRC_IDX[x].values()))[:400]
+                for k in drop:
+                    _SRC_IDX.pop(k, None)
+    except Exception:
+        pass
+
+
+def _idx_get(base):
+    try:
+        with _SRC_IDX_LOCK:
+            return set((_SRC_IDX.get(str(base or '').strip()) or {}).keys())
+    except Exception:
+        return set()
+
+
 def _memo_title(code, name):
     """记下列表/搜索里看到的真实片名，供详情缺片名时兜底。"""
     t = str(name or '').strip()
@@ -13089,7 +13122,7 @@ class Spider(_BaseSpider):
         tidmap = {}
         for key, _name, mp in self.UCATS:
             tidmap[key] = dict(mp)
-        for tag in self.ORDER:
+        for tag in self.UF_EXTRA:
             data = box.get(tag)
             if not isinstance(data, dict):
                 continue
@@ -13189,8 +13222,8 @@ class Spider(_BaseSpider):
                 ('short', ('短剧', '竖屏', '微短')),
                 ('anime', ('动漫', '动画', '番剧', '国漫')),
                 ('variety', ('综艺', '真人秀')),
-                ('movie', ('电影', '片库', '影片')),
-                ('tv', ('电视剧', '连续剧', '剧集', '剧场', '剧')))
+                ('movie', ('电影', '片库', '影片', '剧场版', '剧场')),
+                ('tv', ('电视剧', '连续剧', '剧集', '剧')))
 
     @classmethod
     def _uf_which(cls, cname):
@@ -13349,7 +13382,7 @@ class Spider(_BaseSpider):
             # 会以为永远只有一个源。给 20 秒重试窗口，够下一个源醒过来。
             ttl = self.UF_PG_TTL if hit[2] >= 2 else 20.0
             if time.time() - hit[0] < ttl:
-                return hit[1]
+                return self._apply_badge(hit[1])
         box = {}
 
         def work(tag, box):
@@ -13415,6 +13448,11 @@ class Spider(_BaseSpider):
                 cnt.setdefault((self._base_name(name),
                                 str(it.get('vod_year') or '')), set()).add(tag)
         yt_absent = not ((box.get('yt') or {}).get('list') or [])
+        # 角标不再只看「这一页有几个源碰巧都回来了」：把历史上任何一次
+        # （详情补线路、搜索、别的分类页）确认过的源并进来，否则小鸡一统
+        # 天下时永远只数到 1，角标永远不出现。
+        for _k in list(cnt):
+            cnt[_k] |= _idx_get(_k[0])
         items, seen = [], set()
         for tag in tags:
             got = box.get(tag) or {}
@@ -13431,21 +13469,14 @@ class Spider(_BaseSpider):
                 it = dict(it)
                 it['vod_id'] = self._enc_vid(tag, it.get('vod_id'))
                 _memo_title(it['vod_id'], name)
+                base = self._base_name(name)
+                _idx_put(base, [tag])
+                it['_uf_base'] = base
+                it['_uf_yr0'] = str(it.get('vod_year') or '')
                 note = str(it.get('vod_remarks') or '')
-                it['vod_remarks'] = ('[%s] %s'
-                                     % (self.LABELS.get(tag, tag), note)).strip()
-                if self.UF_BADGE:
-                    hit = cnt.get(sig) or ()
-                    if len(hit) >= self.UF_BADGE_SHOW:
-                        # 影探这次整个没回来：数字肯定偏小，末尾加个 ? 提示重进
-                        mark = '%d源%s' % (len(hit),
-                                           '?' if (yt_absent and tag != 'yt') else '')
-                        if self.UF_BADGE_IN == 'year':
-                            # 海报左上角那个年份徽标：壳直接显示 vod_year 原文
-                            yr = str(it.get('vod_year') or '').strip()
-                            it['vod_year'] = ('%s·%s' % (yr, mark)) if yr else mark
-                        else:
-                            it['vod_remarks'] = (it['vod_remarks'] + ' · ' + mark).strip()
+                it['_uf_rmk0'] = ('[%s] %s'
+                                  % (self.LABELS.get(tag, tag), note)).strip()
+                it['_uf_ytless'] = bool(yt_absent and tag != 'yt')
                 items.append(it)
         # 先按源优先级稳定排序（决定同一天的先后），再按更新时间倒序整体排，
         # 结果是「各源的片按时间穿插」，最新更新的排在最前面。
@@ -13457,13 +13488,38 @@ class Spider(_BaseSpider):
             _note('uf-sort', ucat, exc)
         out = {'list': items, 'page': page,
                'pagecount': page + 1 if items else page,
-               'total': len(items), 'limit': 40}
+               'total': len(items), 'limit': 40,
+               '_cnt': dict((('%s|%s' % (_k[0], _k[1])), sorted(v))
+                            for _k, v in cnt.items())}
         n_src = len([1 for v in box.values()
                      if isinstance(v, dict) and (v.get('list') or [])])
         pgcache[ck] = (time.time(), out, n_src)
         if len(pgcache) > 40:
             for k in list(pgcache)[:10]:
                 pgcache.pop(k, None)
+        return self._apply_badge(out)
+
+    def _apply_badge(self, out):
+        """按「本页命中 + 历史索引」重算卡片角标；可反复调用（幂等）。"""
+        if not self.UF_BADGE or not isinstance(out, dict):
+            return out
+        cnt = out.get('_cnt') or {}
+        for it in (out.get('list') or []):
+            if not isinstance(it, dict) or '_uf_rmk0' not in it:
+                continue
+            base = it.get('_uf_base') or ''
+            yr = str(it.get('_uf_yr0') or '')
+            hit = set(cnt.get('%s|%s' % (base, yr)) or ())
+            hit |= _idx_get(base)
+            it['vod_remarks'] = it.get('_uf_rmk0') or ''
+            it['vod_year'] = it.get('_uf_yr0') or ''
+            if len(hit) < self.UF_BADGE_SHOW:
+                continue
+            mark = '%d源' % len(hit)
+            if self.UF_BADGE_IN == 'year' and yr.strip():
+                it['vod_year'] = '%s·%s' % (yr, mark)
+            else:
+                it['vod_remarks'] = (it['vod_remarks'] + ' · ' + mark).strip()
         return out
 
     def categoryContent(self, tid, pg='1', filter=True, extend=None):
@@ -13658,6 +13714,7 @@ class Spider(_BaseSpider):
                 it = dict(it)
                 it['vod_id'] = self._enc_vid(tag, it.get('vod_id'))
                 _memo_title(it['vod_id'], it.get('vod_name'))
+                _idx_put(self._base_name(it.get('vod_name')), [tag])
                 note = str(it.get('vod_remarks') or '')
                 it['vod_remarks'] = ('[%s] %s'
                                      % (self.LABELS.get(tag, tag), note)).strip()
@@ -14113,6 +14170,13 @@ class Spider(_BaseSpider):
         self._wait_yield(box, ths, base_lines, budget, tag=tag)
 
         lines = list(base_lines) + self._digest_box(tag, box, cid)
+        try:
+            srcs = [t for t in self.ORDER
+                    if t == tag or (isinstance(box.get(t), dict)
+                                    and self._count_lines({t: box[t]}) > 0)]
+            _idx_put(self._base_name(title), srcs)
+        except Exception as _e:
+            _note('swallow', 'Spider.detailContent', _e)
         fresh = self._pack(dict(vod), lines)
         # 记 _pack 之后的顺序：换源时第一条就是最快的（小山·蓝光4K）
         # 线路表另存一份到进程内备忘，键就是播放码里的 cid。取流失败要回查
