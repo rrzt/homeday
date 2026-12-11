@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181455'
+CODE_VERSION = '20261117.181456'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -13550,7 +13550,8 @@ class Spider(_BaseSpider):
     # 出卡时优先用哪个源的元数据（影探有海报且分类准）
     CARD_PRI = {'yt': 0, 'gg': 1, 'sz': 2, 'xf': 3, 'xj': 4, 'ff': 5,
                 'fq': 6, 'zj': 7, 'jn': 8, 'sk': 9}
-    SEARCH_TTL = 600
+    SEARCH_TTL = 600        # 正常搜索结果缓存（分钟级）
+    SEARCH_TTL_THIN = 45    # 只搜出一个源时只缓存 45 秒：不然一次「只有小鸡」会粘 10 分钟
 
     def searchContent(self, key, quick=False, pg='1'):
         """搜索退回最初版：六个源各出各的，按源顺序原样列前 12 条。
@@ -13603,8 +13604,12 @@ class Spider(_BaseSpider):
         res = {'list': out, 'page': page,
                'pagecount': page + 1 if out else page,
                'total': len(out)}
+        # 只出一个源（比如其它源这次被风控/超时剪掉）就别缓存 10 分钟：
+        # 否则这个关键词在接下来十分钟里永远只显示那一个源，用户会以为源丢了。
+        n_src = len([1 for v in box.values() if v])
+        ttl = self.SEARCH_TTL if n_src >= 2 else self.SEARCH_TTL_THIN
         try:
-            cache_put(ck, json.dumps(res, ensure_ascii=False), self.SEARCH_TTL)
+            cache_put(ck, json.dumps(res, ensure_ascii=False), ttl)
         except Exception as _e:
             _note('swallow', 'Spider.searchContent', _e)
         return res
