@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181437'
+CODE_VERSION = '20261117.181438'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -2549,6 +2549,7 @@ class YtAggSpider(_BaseSpider):
         self._update_url = ''
         self._update = {}
         self._updating = False
+        self._cfg = {}
 
     # ---------- 生命周期 ----------
     def getName(self):
@@ -2578,6 +2579,18 @@ class YtAggSpider(_BaseSpider):
         except (TypeError, ValueError):
             self.max_lines = self.MAX_LINES_PER_SRC
         self.zj_cookie = text(cfg.get('zj_cookie') or cfg.get('cookie'))
+        self._cfg = dict(cfg)
+        # 首页预热通用页第一页：默认关。开 WAF 的站点会被启动瞬间的并发拉黑，
+        # 表现为「搜索里突然只剩小鸡」。真要开就 {"prefetch":1}。
+        try:
+            self.PREFETCH_PAGES = str(cfg.get('prefetch', '')).lower() in (
+                '1', 'true', 'on', 'yes')
+        except Exception:
+            self.PREFETCH_PAGES = False
+        try:
+            self.NET_MAX = max(1, min(6, int(cfg.get('net_max') or self.NET_MAX)))
+        except (TypeError, ValueError):
+            pass
         with self._lock:
             if self.zj_cookie and 'zj' in self._sources:
                 self._sources.pop('zj', None)
@@ -12490,6 +12503,7 @@ class Spider(_BaseSpider):
     SUB_LABELS = ('稀饭', 'GiriGiri', '次元城', 'OmoFun')
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
     FILL_BUDGET = 5.0      # 首屏凑线路的最长等待（秒）：宁可多等，也别只出一个源
+    FILL_FULL = 8.0        # 本金源只有一两条线路时，等其它源补上来的上限
     TAIL_WAIT = 0.5        # 攒够线路后再收尾这么久，把刚回来的源一起带上
     PLAY_HEAD = 2.5        # 本线路超过这么久没出地址才换源
     # 注意：坏线路一般 0.3~0.5s 就返回空，不会等满；2.5s 是为了不误杀
@@ -12543,6 +12557,18 @@ class Spider(_BaseSpider):
         self.cfg = cfg if isinstance(cfg, dict) else {}
         # 影探那层自己也是四源聚合，首屏预算压到 3.2s：超时的源它会后台补完
         self.cfg.setdefault('detail_budget', 1.2)
+        # 首页预热通用页第一页：默认关。启动瞬间对十个源各发一轮分类请求，
+        # 影探/找剧这类开 WAF 的站会把本机 IP 拉黑几分钟，表现为
+        # 「首页还能用，搜索和详情突然只剩小鸡一个源」。要开就 {"prefetch":1}。
+        try:
+            self.PREFETCH_PAGES = str(self.cfg.get('prefetch', '')).lower() in (
+                '1', 'true', 'on', 'yes')
+        except Exception:
+            self.PREFETCH_PAGES = False
+        try:
+            self.NET_MAX = max(1, min(6, int(self.cfg.get('net_max') or self.NET_MAX)))
+        except (TypeError, ValueError):
+            pass
         if str(self.cfg.get('mode') or '').lower() in ('settings', 'diag'):
             self._diag = KishDiag(self)
         try:
@@ -12729,6 +12755,42 @@ class Spider(_BaseSpider):
             cards.append(it)
         return {'class': classes, 'filters': filters, 'list': cards}
 
+    def probe(self, keyword='庆余年', budget=14.0):
+        """逐源自检：拉一次首页 + 搜一次片名，给出每源状态。
+
+        排查「怎么只剩一个源了」用。命令行：
+            python3 -c "import json,Kishuto as k; s=k.Spider(); s.init('{}'); print(json.dumps(s.probe(), ensure_ascii=False, indent=1))"
+        某源两个数字都是 0 或 ERR，就是它被 403/WAF 挡了：换网络或等冷却。
+        """
+        def work(tag, box):
+            ob = self._src(tag)
+            if ob is None:
+                box[tag] = {'why': 'not built'}
+                return
+            rec = {}
+            t0 = time.time()
+            try:
+                h = ob.homeContent(True) or {}
+                rec['home'] = [len(h.get('class') or []), round(time.time() - t0, 2)]
+            except Exception as exc:
+                rec['home'] = ['ERR', round(time.time() - t0, 2)]
+                rec['why'] = str(exc)[:60]
+            t0 = time.time()
+            try:
+                r = ob.searchContent(keyword, False, '1') or {}
+                rec['search'] = [len(r.get('list') or []), round(time.time() - t0, 2)]
+            except Exception as exc:
+                rec['search'] = ['ERR', round(time.time() - t0, 2)]
+                rec['why'] = str(exc)[:60]
+            box[tag] = rec
+
+        box = self._fan_tags(list(self.ORDER), work, budget)
+        out = {}
+        for tag in self.ORDER:
+            out['%s(%s)' % (self.LABELS.get(tag, tag), tag)] = (
+                box.get(tag) or {'why': 'timeout'})
+        return out
+
     def homeContent(self, filter=True):
         if self._diag is not None:
             return self._diag.homeContent(filter)
@@ -12845,6 +12907,8 @@ class Spider(_BaseSpider):
     UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
     UF_PG_TTL = 240        # 合并结果缓存时长
     UF_SRC = 3             # 够 3 个源都出了片就提前返回，不死等卡死的源
+    NET_MAX = 3            # 同时对多少个源发请求：开大会被 WAF 当成爬虫
+    PREFETCH_PAGES = False  # 首页阶段预热通用页第一页（默认关，见 _uf_prewarm）
 
     def _uf_classes(self):
         if not self._uf_catalog()['opts']:
@@ -12856,12 +12920,14 @@ class Spider(_BaseSpider):
         """只对指定源并发，和 _fan（全源）区分开：建筛选目录没必要拉上全部 11 个。"""
         box = {}
         ths = []
+        sem = threading.Semaphore(max(1, int(self.NET_MAX)))
         for tag in tags:
             def run(t=tag):
-                try:
-                    work(t, box)
-                except Exception:
-                    box.setdefault(t, None)
+                with sem:
+                    try:
+                        work(t, box)
+                    except Exception:
+                        box.setdefault(t, None)
             th = threading.Thread(target=run)
             th.daemon = True
             th.start()
@@ -12883,14 +12949,16 @@ class Spider(_BaseSpider):
         def run():
             try:
                 self._uf_catalog()
-                # 顺手把「通用·电影」第一页也拼好（后台做）。用户点进来直接
-                # 命中缓存，十个源一次到齐，不会先看到一两个源再慢慢长。
-                try:
-                    if (self._uf_catalog().get('opts') or {}):
+                # 页面预热默认关闭：启动瞬间对十个源各发一轮分类请求，
+                # 影探/找剧这类开 WAF 的站点会直接把这个 IP 拉黑几分钟，
+                # 表现就是「首页还能用，搜索/详情突然只剩小鸡一个源」。
+                # 需要时在配置里传 {"prefetch": 1} 打开。
+                if self.PREFETCH_PAGES:
+                    try:
                         for _cat in ('movie', 'tv'):
                             self._uf_category(_cat, '1', {})
-                except Exception as _e:
-                    _note('swallow', '_uf_prewarm.page', _e)
+                    except Exception as _e:
+                        _note('swallow', '_uf_prewarm.page', _e)
             finally:
                 try:
                     self._uf['building'] = False
@@ -13110,12 +13178,14 @@ class Spider(_BaseSpider):
 
         box = {}
         ths = []
+        sem = threading.Semaphore(max(1, int(self.NET_MAX)))
         for tag in self.ORDER:
             def run(t=tag):
-                try:
-                    work(t, box)
-                except Exception as _e:
-                    _note('swallow', 'Spider._uf_category', _e)
+                with sem:
+                    try:
+                        work(t, box)
+                    except Exception as _e:
+                        _note('swallow', 'Spider._uf_category', _e)
             th = threading.Thread(target=run)
             th.daemon = True
             th.start()
@@ -13693,8 +13763,11 @@ class Spider(_BaseSpider):
         # 其余源并发跑；首屏只等「够用」（FILL_BUDGET / FILL_ENOUGH），
         # 没赶上的源继续在后台补，补完直接刷新缓存。
         box, ths = self._fill_start(tag, title)
-        self._wait_yield(box, ths, base_lines, self.FILL_BUDGET,
-                         yt_ok=(tag == 'yt'))
+        # 本金源自己就只有一两条线路（典型：首页回落到小鸡，小鸡只给 ZJ4K/CO4K），
+        # 这时候用户点进去只会看到一个源，必须多等一会儿让影探/找剧/FoFo 补上来。
+        # 本金源线路已经够多就按常规预算走，不为「多几个源」硬拖。
+        budget = self.FILL_BUDGET if len(base_lines) >= 3 else self.FILL_FULL
+        self._wait_yield(box, ths, base_lines, budget, yt_ok=(tag == 'yt'))
 
         lines = list(base_lines) + self._digest_box(tag, box, cid)
         fresh = self._pack(dict(vod), lines)
