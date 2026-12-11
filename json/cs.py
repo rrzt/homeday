@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181439'
-UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
+CODE_VERSION = '20261117.181451'
+UPDATE_URL = '1https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
 # 模块：yt
@@ -12942,6 +12942,8 @@ class Spider(_BaseSpider):
             'gg': {'genre': '类型', 'area': '地区', 'sort': '排序'},
             'ff': {'genre': 'type', 'area': 'area', 'year': 'year', 'sort': 'sort'}}
     UF_EXTRA = ('yt', 'zj', 'jn', 'sk')   # 分类 id 靠首页动态识别的源
+    UF_BADGE = True         # 通用分类卡片挂「· N源」角标：N=这一页有几个源有同名片
+    UF_BADGE_SHOW = 2       # 至少 2 个源才挂，单源片不挂
     UF_TTL = 900
     UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
     UF_PG_TTL = 240        # 合并结果缓存时长
@@ -13337,6 +13339,20 @@ class Spider(_BaseSpider):
         tags = sorted(box.keys(),
                       key=lambda t: (pri.get(t, 9),
                                      order.index(t) if t in order else 99))
+        # 先数一遍「同一部片有几个源都有」，用来给卡片挂「· N源」角标。
+        # 只用这一页已经拿回来的列表，不额外发任何请求，所以角标反映的是
+        # 「这次真的聚合到了几个源」，影探被风控时数字会偏小 —— 这是有意的。
+        cnt, seen = {}, set()
+        for tag in tags:
+            for it in ((box.get(tag) or {}).get('list') or [])[:40]:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get('vod_name') or '').strip()
+                if not name:
+                    continue
+                cnt.setdefault((self._base_name(name),
+                                str(it.get('vod_year') or '')), set()).add(tag)
+        yt_absent = not ((box.get('yt') or {}).get('list') or [])
         items, seen = [], set()
         for tag in tags:
             got = box.get(tag) or {}
@@ -13356,6 +13372,13 @@ class Spider(_BaseSpider):
                 note = str(it.get('vod_remarks') or '')
                 it['vod_remarks'] = ('[%s] %s'
                                      % (self.LABELS.get(tag, tag), note)).strip()
+                if self.UF_BADGE:
+                    hit = cnt.get(sig) or ()
+                    if len(hit) >= self.UF_BADGE_SHOW:
+                        # 影探这次整个没回来：数字肯定偏小，末尾加个 ? 提示重进
+                        mark = '· %d源%s' % (len(hit),
+                                             '?' if (yt_absent and tag != 'yt') else '')
+                        it['vod_remarks'] = (it['vod_remarks'] + ' ' + mark).strip()
                 items.append(it)
         # 先按源优先级稳定排序（决定同一天的先后），再按更新时间倒序整体排，
         # 结果是「各源的片按时间穿插」，最新更新的排在最前面。
