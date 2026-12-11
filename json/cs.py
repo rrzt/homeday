@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181461'
+CODE_VERSION = '20261117.181463'
 UPDATE_URL = '1https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -239,6 +239,77 @@ _CACHE = {}
 _CACHE_LOCK = threading.Lock()
 _UPD = {}                 # 自更新运行状态（一次进程只跑一次）
 _TITLE_MEMO = {}          # vod_id -> 片名：个别源详情只回数字 id，补线路要靠它
+_YT_TITLES = {}               # id -> (片名, 时间)：详情取不到基准源时按名字去别的源兜底
+_YT_TITLES_LOCK = threading.Lock()
+
+
+def _yt_remember(vid, name):
+    try:
+        k = str(vid or '').strip()
+        v = str(name or '').strip()
+        if not k or len(v) < 2:
+            return
+        with _YT_TITLES_LOCK:
+            _YT_TITLES[k] = (v, time.time())
+            if len(_YT_TITLES) > 800:
+                for kk in sorted(_YT_TITLES,
+                                 key=lambda x: _YT_TITLES[x][1])[:200]:
+                    _YT_TITLES.pop(kk, None)
+    except Exception:
+        pass
+
+
+def _yt_recall(vid):
+    try:
+        item = _YT_TITLES.get(str(vid or '').strip())
+        return item[0] if item else ''
+    except Exception:
+        return ''
+
+
+# ---------- 橘汁结果缓存 + 单飞（防重复查询被限流）----------
+_JZ_HIT = {}
+_JZ_FLY = {}
+_JZ_LOCK = threading.Lock()
+
+
+def _jz_cache_get(key):
+    with _JZ_LOCK:
+        item = _JZ_HIT.get(key)
+        if item and item[0] > time.time():
+            return item[1]
+        _JZ_HIT.pop(key, None)
+        return None
+
+
+def _jz_cache_put(key, value, ttl):
+    with _JZ_LOCK:
+        _JZ_HIT[key] = (time.time() + ttl, value)
+        if len(_JZ_HIT) > 400:
+            for k in list(_JZ_HIT)[:100]:
+                _JZ_HIT.pop(k, None)
+
+
+def _jz_fly_lock(key):
+    """同一个 key 只放一个请求出去；拿不到锁的等它回来。"""
+    with _JZ_LOCK:
+        cur = _JZ_FLY.get(key)
+        if cur is not None:
+            return cur, False
+        ev = threading.Event()
+        _JZ_FLY[key] = ev
+        return ev, True
+
+
+def _jz_fly_done(key, ev):
+    with _JZ_LOCK:
+        _JZ_FLY.pop(key, None)
+    try:
+        ev.set()
+    except Exception:
+        pass
+
+
 _SRC_IDX = {}                 # 片名(归一) -> {源tag: 时间}，给列表卡片算「N源」
 _SRC_IDX_LOCK = threading.Lock()
 
@@ -1170,6 +1241,662 @@ def check_update(url=''):
 # ============================================================================
 # 源 1：影探4K（cms.lyyytv.cn）—— 首页 / 分类 / 搜索 的数据来源
 # ============================================================================
+
+# ======================================================================
+# 模块：影探4K v5（CMS 换域名 fkcms + 换 key + 新解析链）
+# ======================================================================
+# 老实现（cms.lyyytv.cn + wP5bv… + parsesId=2）已失效；本段是新协议客户端，
+# 只用标准库 + 本文件内置 AES，与 YT4K 的六个接口一一对应。
+class _YTResp(object):
+    def __init__(self, status, body):
+        self.status_code = status
+        self.content = body or b''
+        self.text = self.content.decode('utf-8', 'ignore')
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def ytv5_rget(url, headers=None, timeout=15, allow_redirects=True):
+    st, body = http(url, 'GET', headers=headers, timeout=timeout, retries=1)
+    return _YTResp(st, body)
+
+
+try:
+    from Crypto.Cipher import AES as _YT_AES
+    from Crypto.Util.Padding import unpad as _YT_UNPAD
+    _YT_CRYPTO = True
+except Exception:
+    _YT_CRYPTO = False
+
+    class _YT_AES(object):
+        MODE_ECB = 'ECB'
+        MODE_CBC = 'CBC'
+        block_size = 16
+
+        def __init__(self, key, mode, iv=None):
+            k = key if isinstance(key, (bytes, bytearray)) else str(key).encode()
+            self.rk = _expand_key(bytes(k))
+            self.mode = mode
+            self.iv = iv if isinstance(iv, (bytes, bytearray)) else str(iv or '').encode()
+            if mode == self.MODE_CBC:
+                self.iv = (bytes(self.iv) + b'\x00' * 16)[:16]
+
+        @classmethod
+        def new(cls, key, mode, iv=None):
+            return cls(key, mode, iv)
+
+        def encrypt(self, data):
+            out, prev = bytearray(), self.iv or b'\x00' * 16
+            for i in range(0, len(data), 16):
+                blk = bytes(data[i:i + 16])
+                if self.mode == self.MODE_CBC:
+                    blk = bytes(a ^ b for a, b in zip(blk, prev))
+                prev = _enc_block(blk, self.rk)
+                out += prev
+            return bytes(out)
+
+        def decrypt(self, data):
+            out, prev = bytearray(), self.iv or b'\x00' * 16
+            for i in range(0, len(data), 16):
+                blk = bytes(data[i:i + 16])
+                dec = _dec_block(blk, self.rk)
+                if self.mode == self.MODE_CBC:
+                    dec = bytes(a ^ b for a, b in zip(dec, prev))
+                    prev = blk
+                out += dec
+            return bytes(out)
+
+    def _YT_UNPAD(data, block=16):
+        if not data:
+            return data
+        n = data[-1]
+        return data[:-n] if 0 < n <= 16 and len(data) >= n else data
+
+
+# -*- coding: utf-8 -*-
+import base64 
+import json 
+import re 
+import socket 
+import time 
+import urllib .parse 
+
+
+
+ytv5_KEY ='yingtan4k'
+ytv5_HOST ='http://fkcms.lyyytv.cn'
+ytv5_CMS_KEY ='z0afJ8wfCMEuLwDMJCFHwFQmaxCzC5zM'
+
+ytv5_PARSE_API ='http://4kzj.lyyytv.cn/api/index?appid=10001&videoUrl='
+ytv5_PARSE_ID_WEB =9 
+ytv5_PARSE_ID_4K =10 
+ytv5_PARSE_FALLBACK_WEB =(9 ,8 ,7 ,5 )
+ytv5_PARSE_FALLBACK_4K =(10 ,9 ,8 ,7 ,6 ,5 )
+ytv5_HEADERS ={'User-Agent':'okhttp/4.12.0'}
+ytv5_PARSE_HEADERS ={'User-Agent':'okhttp/4.12.0','Accept-Encoding':'identity'}
+ytv5_PLAYER_HEADERS ={
+'User-Agent':'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 '
+'(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+'Accept':'*/*',
+}
+
+ytv5_DEC_PREFIX ='https://baidu.con/'
+ytv5_PARSE_ROUNDS =3 
+ytv5_PARSE_BACKOFF =0.35 
+ytv5_PLAY_CACHE_TTL =120 
+
+ytv5_PAGE_LIMIT =20 
+ytv5_FILTER_NAMES ={
+'class':'类型','area':'地区','lang':'语言','year':'年份',
+'letter':'字母','by':'排序','sort':'顺序',
+}
+ytv5_HOME_CACHE_TTL =6 *3600 
+
+ytv5__BASE64_RE =re .compile (r'(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?')
+ytv5__LDMAX_RE =re .compile (r'^https?://ldmax\.cooom/',re .I )
+ytv5__MEDIA_RE =re .compile (r'\.(?:mp4|m3u8?|flv|avi|mkv|ts|mov|wmv|webm|m4v|mpd)$',re .I )
+ytv5__STREAM_RE =re .compile (r'\.(?:m3u8?|mpd)$',re .I )
+ytv5__4K_HOST_RE =re .compile (r'(?:^|\.)(?:ym4kjx|hd4kjx|sd4kjx|mm4kjx|mv4kjx|vk4kjx)\.lyyyt(?:v|w)\.cn$',re .I )
+
+ytv5__DOMAIN_SWAP =(('lyyytw.cn','lyyytv.cn'),('lyyytv.cn','lyyytw.cn'))
+ytv5__dns_cache ={}
+
+ytv5__home_cache ={}
+ytv5__play_cache ={}
+
+
+def ytv5__dns_ok (host ):
+    now =time .time ()
+    hit =ytv5__dns_cache .get (host )
+    if hit and hit [1 ]>now :
+        return hit [0 ]
+    ok =False 
+    try :
+        socket .getaddrinfo (host ,80 )
+        ok =True 
+    except Exception :
+        pass 
+    ytv5__dns_cache [host ]=(ok ,now +300 )
+    return ok 
+
+
+def ytv5_fix_4k_host (url ):
+
+    if not ytv5_is_http_url (url ):
+        return url 
+    parsed =urllib .parse .urlparse (ytv5_text (url ))
+    host =(parsed .hostname or '').lower ()
+    if not ytv5__4K_HOST_RE .search (host ):
+        return url 
+    for bad ,good in ytv5__DOMAIN_SWAP :
+        if host .endswith ('.'+bad )or host ==bad :
+            if not ytv5__dns_ok (host )and ytv5__dns_ok (host [:-len (bad )]+good ):
+                return url .replace (host ,host [:-len (bad )]+good ,1 )
+    return url 
+
+
+def ytv5_text (value ):
+    return ''if value is None else str (value ).strip ()
+
+
+def ytv5_page_of (value ):
+    m =re .match (r'\s*[+-]?\d+',''if value is None else str (value ))
+    n =int (m .group (0 ))if m else 0 
+    return max (1 ,n )if n else 1 
+
+
+def ytv5_list_of (value ):
+    return value if isinstance (value ,list )else []
+
+
+def ytv5_object_of (value ):
+    if isinstance (value ,dict ):
+        return value 
+    if isinstance (value ,str ):
+        try :
+            parsed =json .loads (value )
+        except Exception :
+            return {}
+        return parsed if isinstance (parsed ,dict )else {}
+    return {}
+
+
+def ytv5_get_json (url ,headers =None ,timeout =15 ):
+    headers =ytv5_HEADERS if headers is None else headers 
+    rsp =ytv5_rget(url ,headers =headers ,timeout =timeout ,allow_redirects =True )
+    try :
+        data =ytv5_object_of (rsp .json ())
+    except Exception :
+        data ={}
+    if not data :
+        raise Exception ('影探4K：接口未返回有效 JSON')
+    return data 
+
+
+def ytv5_cms (path ,params =None ):
+    params =params or {}
+    query =urllib .parse .urlencode (params )
+    data =ytv5_get_json ('%s/api.php/app/%s?%s'%(ytv5_HOST ,path ,query ))
+    code =data .get ('code')
+    if code is not None :
+        try :
+            ok =int (code )in (1 ,200 )
+        except (TypeError ,ValueError ):
+            ok =False 
+        if not ok :
+            raise Exception ('影探4K：CMS 请求失败')
+    return data 
+
+
+def ytv5_decode_base64 (value ):
+    clean =re .sub (r'\s+','',ytv5_text (value ))
+    if not clean or not ytv5__BASE64_RE .fullmatch (clean ):
+        return None 
+    try :
+        return base64 .b64decode (clean )
+    except Exception :
+        return None 
+
+
+def ytv5_decrypt_lvdou (value ):
+
+    original =ytv5_text (value )
+    if not original .startswith ('lvdou+'):
+        return original 
+    if not ytv5_CMS_KEY :
+        return original 
+    try :
+        encrypted =ytv5_decode_base64 (original [6 :])
+        if not encrypted :
+            return original 
+        key =ytv5_CMS_KEY [:16 ].encode ('utf-8')
+        iv =ytv5_CMS_KEY [16 :32 ].encode ('utf-8')if len (ytv5_CMS_KEY )>=32 else key 
+        cipher =_YT_AES.new (key ,_YT_AES.MODE_CBC ,iv )
+        plain =_YT_UNPAD(cipher .decrypt (encrypted ),_YT_AES.block_size )
+        result =plain .decode ('utf-8',errors ='replace').strip ()
+        if result .startswith ('http'):
+            return result 
+    except Exception :
+        pass 
+    return original 
+
+
+def ytv5_is_http_url (value ):
+    try :
+        parsed =urllib .parse .urlparse (ytv5_text (value ))
+        return parsed .scheme in ('http','https')and bool (parsed .netloc )
+    except Exception :
+        return False 
+
+
+def ytv5_is_site_url (value ):
+    if not ytv5_is_http_url (value ):
+        return False 
+    host =(urllib .parse .urlparse (ytv5_text (value )).hostname or '').lower ()
+    return host =='lyyytv.cn'or host .endswith ('.lyyytv.cn')
+
+
+def ytv5_is_ldmax_url (value ):
+    return bool (ytv5__LDMAX_RE .match (ytv5_text (value )))
+
+
+def ytv5_decrypt_ldmax (value ,depth =0 ):
+
+    if depth >5 :
+        return ''
+    url =ytv5_text (value )
+    decoded =ytv5_decode_base64 (url )
+    if decoded :
+        url =re .sub (r'\s+','',decoded .decode ('utf-8',errors ='replace'))
+    if not ytv5_is_ldmax_url (url ):
+        return url 
+    path =ytv5__LDMAX_RE .sub ('',url )
+    if len (path )<=16 :
+        return ''
+    try :
+        key =path [:16 ][::-1 ].encode ('utf-8')
+        encrypted =ytv5_decode_base64 (path [16 :])
+        if not encrypted or len (encrypted )%16 :
+            return ''
+        cipher =_YT_AES.new (key ,_YT_AES.MODE_CBC ,key )
+        plain =bytearray (cipher .decrypt (encrypted ))
+        pad =plain [-1 ]
+        if 0 <pad <=16 :
+            del plain [-pad :]
+        result =bytes (plain ).decode ('utf-8',errors ='replace').strip ()
+        return ytv5_decrypt_ldmax (result ,depth +1 )if ytv5_is_ldmax_url (result )else result 
+    except Exception :
+        return ''
+
+
+def ytv5_find_url (value ):
+
+    if not isinstance (value ,dict ):
+        return ''
+    for key in ('url','playUrl','link'):
+        v =value .get (key )
+        if v :
+            return ytv5_text (v )
+    return ytv5_find_url (value .get ('data'))
+
+
+def ytv5_resolve_parse (body ):
+
+    body =ytv5_text (body )
+    if not body :
+        return ''
+
+    candidate =body 
+    if body .startswith ('{'):
+        try :
+            parsed =json .loads (body )
+            found =ytv5_find_url (parsed )
+            if found :
+                candidate =found 
+        except Exception :
+            pass 
+
+    if candidate .startswith (ytv5_DEC_PREFIX ):
+        rest =candidate [len (ytv5_DEC_PREFIX ):]
+        if len (rest )<=16 :
+            return ''
+        key =rest [:16 ].encode ('utf-8')
+        cipher_b64 =rest [16 :]
+        # 优先按 base64 密文解密
+        try :
+            encrypted =base64 .b64decode (cipher_b64 ,validate =False )
+            cipher =_YT_AES.new (key ,_YT_AES.MODE_CBC ,key )
+            plain =_YT_UNPAD(cipher .decrypt (encrypted ),_YT_AES.block_size )
+            result =plain .decode ('utf-8',errors ='replace').strip ()
+            if result .startswith ('http'):
+                return result 
+        except Exception :
+            pass 
+
+        try :
+            raw =cipher_b64 .encode ('latin-1',errors ='ignore')
+            if raw and len (raw )%16 ==0 :
+                cipher =_YT_AES.new (key ,_YT_AES.MODE_CBC ,key )
+                plain =_YT_UNPAD(cipher .decrypt (raw ),_YT_AES.block_size )
+                result =plain .decode ('utf-8',errors ='replace').strip ()
+                if result .startswith ('http'):
+                    return result 
+        except Exception :
+            pass 
+        return ''
+
+    return candidate 
+
+
+def ytv5_parse_url (raw ,parse_id =ytv5_PARSE_ID_WEB ):
+
+    if not raw :
+        return ''
+
+    raw =re .sub (r'(lyyyt(?:v|w)\.cn/d/file/)[0-9a-fA-F]*([0-9a-fA-F]{32})(?=/|$|\?)',r'\1\2',raw ,count =1 )
+    target ='%s%s&parsesId=%d'%(ytv5_PARSE_API ,urllib .parse .quote (raw ,safe ="!'()*"),parse_id )
+    for rnd in range (ytv5_PARSE_ROUNDS ):
+        if rnd >0 :
+            time .sleep (rnd *ytv5_PARSE_BACKOFF )
+        try :
+            rsp =ytv5_rget(target ,headers =ytv5_PARSE_HEADERS ,timeout =30 )
+            if rsp .status_code ==200 and rsp .text :
+                resolved =ytv5_resolve_parse (rsp .text )
+                if resolved and resolved .startswith ('http'):
+                    return resolved 
+        except Exception :
+            pass 
+    return ''
+
+
+def ytv5_is_media_url (url ):
+    if not ytv5_is_http_url (url ):
+        return False 
+    return bool (ytv5__MEDIA_RE .search (urllib .parse .urlparse (ytv5_text (url )).path ))
+
+
+def ytv5_is_stream_url (url ):
+
+    if not ytv5_is_http_url (url ):
+        return False 
+    return bool (ytv5__STREAM_RE .search (urllib .parse .urlparse (ytv5_text (url )).path ))
+
+
+def ytv5_is_4k_source (url ):
+
+    if not ytv5_is_http_url (url ):
+        return False 
+    host =(urllib .parse .urlparse (ytv5_text (url )).hostname or '').lower ()
+    if host and ytv5__4K_HOST_RE .search (host ):
+        return True 
+
+    return ytv5_is_media_url (url )and not ytv5_is_stream_url (url )
+
+
+def ytv5_home (extend =''):
+    cache_key ='%s_home_%s'%(ytv5_KEY ,ytv5_text (extend ))
+    cached =ytv5__home_cache .get (cache_key )
+    if cached and cached [0 ]>time .time ():
+        return cached [1 ]
+    data =ytv5_cms ('nav',{'token':''})
+    classes =[]
+    filters ={}
+    for item in ytv5_list_of (data .get ('list')):
+        if not isinstance (item ,dict ):
+            continue 
+        if item .get ('type_id')is None or not ytv5_text (item .get ('type_name')):
+            continue 
+        tid =ytv5_text (item ['type_id'])
+        classes .append ({'type_id':tid ,'type_name':ytv5_text (item ['type_name'])})
+        ext =ytv5_object_of (item .get ('type_extend'))
+        groups =[]
+        for key ,name in ytv5_FILTER_NAMES .items ():
+            values =[v for v in (ytv5_text (x )for x in ytv5_text (ext .get (key )).split (','))if v ]
+            values =list (dict .fromkeys (values ))
+            if values :
+                groups .append ({
+                'key':key ,
+                'name':name ,
+                'init':'',
+                'value':[{'n':'全部','v':''}]+[{'n':v ,'v':v }for v in values ],
+                })
+        if groups :
+            filters [tid ]=groups 
+    result ={'class':classes ,'filters':filters }
+    if classes :
+        ytv5__home_cache [cache_key ]=(time .time ()+ytv5_HOME_CACHE_TTL ,result )
+    return result 
+
+
+def ytv5_home_vod ():
+    data =ytv5_cms ('index_video',{'token':''})
+    vlist =[]
+    for item in ytv5_list_of (data .get ('list')):
+        if isinstance (item ,dict ):
+            vlist .extend (ytv5_list_of (item .get ('vlist')))
+    return {'list':vlist }
+
+
+def ytv5_paginated (data ,requested_page ):
+    lst =ytv5_list_of (data .get ('list'))
+    raw_page =data .get ('page')
+    page =ytv5_page_of (raw_page if raw_page is not None else requested_page )
+    try :
+        limit =int (data .get ('limit')or 0 )
+    except (TypeError ,ValueError ):
+        limit =0 
+    if limit <=0 :
+        limit =ytv5_PAGE_LIMIT 
+    try :
+        raw_pagecount =int (data .get ('pagecount')or 0 )
+    except (TypeError ,ValueError ):
+        raw_pagecount =0 
+    has_pagecount =raw_pagecount >0 
+    pagecount =raw_pagecount if has_pagecount else page +(1 if len (lst )>=limit else 0 )
+    try :
+        raw_total =data .get ('total')
+        has_total =raw_total is not None and int (raw_total )>=0 
+    except (TypeError ,ValueError ):
+        has_total =False 
+    if has_pagecount and has_total :
+        total =int (data .get ('total'))
+    else :
+        total =(page -1 )*limit +len (lst )+(1 if pagecount >page else 0 )
+    data ['page']=page 
+    data ['pagecount']=pagecount 
+    data ['limit']=limit 
+    data ['total']=total 
+    data ['list']=lst 
+    return data 
+
+
+def ytv5_category (tid ,pg ,extend ):
+    page =ytv5_page_of (pg )
+    tid =ytv5_text (tid )
+    if not tid :
+        return ytv5_paginated ({'list':[]},page )
+    extend =extend if isinstance (extend ,dict )else {}
+    params ={'tid':tid ,'pg':str (page ),'limit':'18'}
+    for key in ytv5_FILTER_NAMES :
+        value =ytv5_text (extend .get (key ))
+        if value and value !='all':
+            params [key ]=value 
+    return ytv5_paginated (ytv5_cms ('video',params ),page )
+
+
+def ytv5_playlist (value ):
+    parts =[]
+    for entry in ytv5_text (value ).split ('#'):
+        sep =entry .find ('$')
+        if sep <=0 or not ytv5_text (entry [sep +1 :]):
+            continue 
+        parts .append ('%s$%s'%(ytv5_text (entry [:sep ]),ytv5_decrypt_lvdou (entry [sep +1 :])))
+    return '#'.join (parts )
+
+
+def ytv5_detail (ids ):
+    if not isinstance (ids ,(list ,tuple )):
+        ids =[ids ]
+    lst =[]
+    for vid in ids :
+        vid =ytv5_text (vid )
+        if not vid :
+            continue 
+        data =ytv5_cms ('video_detail',{'id':vid }).get ('data')
+        if not isinstance (data ,dict ):
+            continue 
+        players =data .get ('vod_url_with_player')
+        vod ={k :v for k ,v in data .items ()if k !='vod_url_with_player'}
+        names =ytv5_text (vod .get ('vod_play_from')).split ('$$$')
+        if isinstance (players ,list ):
+            sources =players 
+        else :
+            sources =[
+            {'name':names [i ]if i <len (names )else '','url':u }
+            for i ,u in enumerate (ytv5_text (vod .get ('vod_play_url')).split ('$$$'))
+            ]
+        froms =[]
+        urls =[]
+        for index ,source in enumerate (sources ):
+            if not isinstance (source ,dict ):
+                continue 
+            url =ytv5_playlist (source .get ('url'))
+            if not url :
+                continue 
+            name =ytv5_text (source .get ('name'))or ytv5_text (source .get ('code'))or '线路%d'%(index +1 )
+            froms .append (re .sub (r'[$#]',' ',name ))
+            urls .append (url )
+        vod ['vod_play_from']='$$$'.join (froms )
+        vod ['vod_play_url']='$$$'.join (urls )
+        lst .append (vod )
+    return {'list':lst }
+
+
+def ytv5_search (key ,pg ):
+    wd =ytv5_text (key )
+    page =ytv5_page_of (pg )
+    if not wd :
+        return ytv5_paginated ({'list':[]},page )
+    data =ytv5_cms ('search',{'text':wd ,'pg':str (page )})
+    lst =[]
+    for item in ytv5_list_of (data .get ('list')):
+        if isinstance (item ,dict ):
+            lst .append ({k :v for k ,v in item .items ()if k !='type'})
+    data ['list']=lst 
+    return ytv5_paginated (data ,page )
+
+
+def ytv5_play (play_id ):
+
+    original =ytv5_decrypt_lvdou (play_id )
+    if not original :
+        return {'parse':0 ,'url':'','header':dict (ytv5_PLAYER_HEADERS )}
+
+    if ytv5_is_ldmax_url (original ):
+        decrypted =ytv5_decrypt_ldmax (original )
+        if decrypted :
+            original =decrypted 
+
+    now =time .time ()
+    cached =ytv5__play_cache .get (original )
+    if cached and cached [0 ]>now :
+        return {'parse':0 ,'url':cached [1 ],'header':dict (ytv5_PLAYER_HEADERS )}
+
+    if ytv5_is_4k_source (original )and not ytv5_is_stream_url (original ):
+
+        resolved =''
+        for pid in ytv5_PARSE_FALLBACK_4K :
+            resolved =ytv5_parse_url (original ,pid )
+            if resolved :
+                break 
+        if not resolved :
+            resolved =ytv5_fix_4k_host (original )
+    elif ytv5_is_media_url (original )or ytv5_is_stream_url (original ):
+        resolved =ytv5_fix_4k_host (original )
+    else :
+        resolved =''
+        for pid in ytv5_PARSE_FALLBACK_WEB :
+            resolved =ytv5_parse_url (original ,pid )
+            if resolved :
+                break 
+
+    if resolved :
+        ytv5__play_cache [original ]=(now +ytv5_PLAY_CACHE_TTL ,resolved )
+
+    return {'parse':0 ,'url':resolved or '','header':dict (ytv5_PLAYER_HEADERS )}
+
+
+
+class YtV5Source(object):
+    """影探新协议适配器：与 YT4K 的 home/home_vod/category/search/detail/play 对齐。"""
+    NAME = '影探'
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._warmed = False
+
+    def warm(self):
+        if self._warmed:
+            return
+        self._warmed = True
+        try:
+            threading.Thread(target=lambda: ytv5_home(''), daemon=True).start()
+        except Exception as _e:
+            _note('swallow', 'YtV5Source.warm', _e)
+
+    def home(self):
+        try:
+            data = ytv5_home('') or {}
+        except Exception as _e:
+            _note('yt5-home', '', _e)
+            data = {}
+        data = dict(data) if isinstance(data, dict) else {}
+        data.setdefault('class', [])
+        data.setdefault('filters', {})
+        if not data.get('list'):
+            try:
+                data['list'] = (ytv5_home_vod() or {}).get('list') or []
+            except Exception as _e:
+                _note('yt5-homevid', '', _e)
+                data['list'] = []
+        return data
+
+    def home_vod(self):
+        try:
+            return ytv5_home_vod() or {'list': []}
+        except Exception as _e:
+            _note('yt5-homevid', '', _e)
+            return {'list': []}
+
+    def category(self, tid, pg='1', extend=None):
+        try:
+            return ytv5_category(tid, pg, extend if isinstance(extend, dict) else {})
+        except Exception as _e:
+            _note('yt5-cat', str(tid), _e)
+            return {'list': [], 'page': 1, 'pagecount': 1, 'total': 0, 'limit': 18}
+
+    def search(self, key, pg='1'):
+        try:
+            return ytv5_search(key, pg) or {'list': []}
+        except Exception as _e:
+            _note('yt5-search', '', _e)
+            return {'list': []}
+
+    def detail(self, vid):
+        try:
+            got = ytv5_detail([str(vid)]) or {}
+        except Exception as _e:
+            _note('yt5-detail', '', _e)
+            return None
+        return (got.get('list') or [None])[0] or None
+
+    def play(self, play_id):
+        try:
+            return ytv5_play(play_id) or {'parse': 0, 'url': ''}
+        except Exception as _e:
+            _note('yt5-play', '', _e)
+            return {'parse': 0, 'url': ''}
 
 class YT4K(object):
     """影探4K。原脚本依赖 requests + pycryptodome，这里改为纯标准库实现。"""
@@ -3535,17 +4262,48 @@ class JzV5Source(object):
 
     def search(self, keyword, page=1):
         c = self._client()
-        if c is None:
-            return []
+        key = ('s', str(keyword or ''), str(page or 1))
+        hit = _jz_cache_get(key)
+        if hit is not None:
+            return hit
+        ev, owner = _jz_fly_lock(key)
+        if not owner:
+            ev.wait(3.0)
+            hit = _jz_cache_get(key)
+            return hit if hit is not None else []
         try:
-            got = c.searchContent(str(keyword or ''), False, str(page or 1)) or {}
-        except Exception as _e:
-            _note('jz5-search', '', _e)
-            self._c = None
-            return []
-        return got.get('list') or []
+            c = self._client()
+            if c is None:
+                return []
+            try:
+                got = c.searchContent(str(keyword or ''), False, str(page or 1)) or {}
+            except Exception as _e:
+                _note('jz5-search', '', _e)
+                self._c = None
+                return []
+            items = got.get('list') or []
+            if items:
+                _jz_cache_put(key, items, 90)
+            return items
+        finally:
+            _jz_fly_done(key, ev)
 
     def detail(self, vid):
+        key = ('d', str(vid))
+        hit = _jz_cache_get(key)
+        if hit is not None:
+            return hit
+        ev, owner = _jz_fly_lock(key)
+        if not owner:
+            ev.wait(3.0)
+            hit = _jz_cache_get(key)
+            return hit if hit is not None else None
+        try:
+            return self._detail_real(vid, key)
+        finally:
+            _jz_fly_done(key, ev)
+
+    def _detail_real(self, vid, key=None):
         c = self._client()
         if c is None:
             return None
@@ -3571,10 +4329,13 @@ class JzV5Source(object):
                     eps.append('%s$%s' % (name, code))
             if eps:
                 lines.append({'parser_id': 0, 'name': fn, 'eps': eps})
-        return {'vod_name': vv.get('vod_name'), 'vod_pic': vv.get('vod_pic'),
-                'vod_year': vv.get('vod_year'), 'vod_area': vv.get('vod_area'),
-                'vod_remarks': vv.get('vod_remarks'),
-                'vod_content': vv.get('vod_content'), 'lines': lines}
+        out = {'vod_name': vv.get('vod_name'), 'vod_pic': vv.get('vod_pic'),
+               'vod_year': vv.get('vod_year'), 'vod_area': vv.get('vod_area'),
+               'vod_remarks': vv.get('vod_remarks'),
+               'vod_content': vv.get('vod_content'), 'lines': lines}
+        if key is not None and lines:
+            _jz_cache_put(key, out, 180)
+        return out
 
     def play(self, parser_id, play_id, hint=''):
         c = self._client()
@@ -3598,7 +4359,9 @@ class YtAggSpider(_BaseSpider):
     LABELS = {'yt': '影探', 'gg': '咕噜', 'jz': '橘汁', 'zj': '找剧'}
     ORDER = ['yt', 'gg', 'jz', 'zj']
     DETAIL_BUDGET = 6.0       # 首屏预算（秒）——超时的源转后台补全
-    SEARCH_BUDGET = 1.4       # 必须小于外层 2.8s，否则影探搜索结果会被整体丢弃
+    SEARCH_BUDGET = 2.6       # yt 空时要给橘汁/咕噜冷启动让路（原 1.4s 全被剪）
+    YT_IMPL = 'v5'            # 'v5'=新协议(fkcms)；'old'=回滚到老 YT4K(cms)
+    TITLE_TTL = 3600          # 片名备忘：详情取不到基准源时靠它去别的源兜底
     CACHE_TTL = 300
     MAX_LINES_PER_SRC = 8
 
@@ -3692,6 +4455,11 @@ class YtAggSpider(_BaseSpider):
         self._warmed = True
 
         def run():
+            try:
+                if 'yt' in self.order and hasattr(self._src('yt'), 'warm'):
+                    self._src('yt').warm()
+            except Exception as _e:
+                _note('swallow', 'YtAggSpider._prewarm.yt', _e)
             for tag in ('gg', 'jz'):
                 try:
                     if tag in self.order:
@@ -3723,7 +4491,8 @@ class YtAggSpider(_BaseSpider):
             if got is not None:
                 return got
             if tag == 'yt':
-                got = YT4K()
+                got = (YT4K() if str(self.YT_IMPL).lower() in ('old', 'v4')
+                       else YtV5Source())
             elif tag == 'gg':
                 got = T3Source(tag)
             elif tag == 'jz':
@@ -3766,6 +4535,17 @@ class YtAggSpider(_BaseSpider):
                 data['list'] = as_list(yt.home_vod().get('list'))[:30]
             except Exception:
                 data['list'] = []
+        # 内层只有影探自己带分类接口（T3Source 与橘汁都只有 search/detail/play），
+        # 借不到别家的分类；改成"上次成功过的分类"顶一把，别让标签页整片空。
+        cls = as_list(data.get('class'))
+        if cls:
+            cache_put('ytagg:class',
+                      {'class': cls, 'filters': data.get('filters') or {}}, 1800)
+        else:
+            last = cache_get('ytagg:class', 1800 * 24)
+            if isinstance(last, dict) and as_list(last.get('class')):
+                data['class'] = as_list(last.get('class'))
+                data['filters'] = last.get('filters') or {}
         return data
 
     def homeVideoContent(self):
@@ -3824,7 +4604,9 @@ class YtAggSpider(_BaseSpider):
             out = as_list(self._src('yt').search(kw, page).get('list'))
         except Exception as exc:
             self._last_err = 'search:%s' % exc
-        if len(out) >= 5 or page > 1:
+        # 影探一页现在只回 5 条，用 5 当阈值就永远不补其它三源了；
+        # 提到 8 条：够 8 条才收工，否则并发问咕噜/橘汁/找剧。
+        if len(out) >= 8 or page > 1:
             return {'list': out}
 
         # 影探命中太少 → 并发问其他三源（id 加源前缀，详情页按前缀回源）
@@ -3840,6 +4622,8 @@ class YtAggSpider(_BaseSpider):
             threads.append(th)
         for th in threads:
             th.join(max(0.05, deadline - time.time()))
+        for _x in out:
+            _yt_remember(_x.get('vod_id'), _x.get('vod_name'))
         seen = set(norm_title(x.get('vod_name')) for x in out)
         for tag in ['gg', 'jz', 'zj']:
             for card in found.get(tag) or []:
@@ -3882,6 +4666,18 @@ class YtAggSpider(_BaseSpider):
         deadline = time.time() + self.detail_budget
         tag, real = self._split_id(vid)
         base = self._base(tag, real)
+        if not base:
+            # 基准源自身挂了（典型：影探被墙/换协议）：用备忘里的片名去别的源
+            # 重新找一个能出线路的基准，聚合不至于整页空白。
+            title0 = _yt_recall(real)
+            if title0:
+                for alt in ('jz', 'gg', 'zj'):
+                    if alt == tag or alt not in self.order:
+                        continue
+                    base = self._base_by_title(alt, title0)
+                    if base:
+                        tag = alt
+                        break
         if not base:
             return {'list': []}
         title, vod, base_lines = base
@@ -4000,6 +4796,7 @@ class YtAggSpider(_BaseSpider):
                         lines.append(('yt', name, eps))
                 vod = dict(vod)
                 vod['vod_id'] = text(vid)
+                _yt_remember(vid, vod.get('vod_name'))
                 return text(vod.get('vod_name')), vod, lines
             if tag in ('gg', 'jz'):
                 data = self._src(tag).detail(vid)
@@ -4035,6 +4832,18 @@ class YtAggSpider(_BaseSpider):
         except Exception as exc:
             self._last_err = 'base(%s):%s' % (tag, exc)
         return None
+
+    def _base_by_title(self, tag, title):
+        """按片名在指定源里找一个最像的条目，并取它的基准线路。"""
+        try:
+            items = self._items(self._src(tag), title)
+            match = strict_match(title, items)
+            if not match:
+                return None
+            return self._base(tag, text(match.get('vod_id')))
+        except Exception as _e:
+            _note('swallow', 'YtAggSpider._base_by_title', _e)
+            return None
 
     def _collect(self, tag, title, box):
         """其他源：按标题搜索 → 取最像的一条 → 复用 _base 取线路。"""
