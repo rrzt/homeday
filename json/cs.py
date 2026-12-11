@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181438'
+CODE_VERSION = '20261117.181439'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -1357,14 +1357,22 @@ class YT4K(object):
         def build():
             data = self.cms('nav', {'token': ''})
             classes, filters = [], {}
-            for item in as_list(data.get('list')):
+            rows = as_list(data.get('list')) or as_list(data.get('class'))
+            for item in rows:
                 if not isinstance(item, dict):
                     continue
                 if item.get('type_id') is None or not text(item.get('type_name')):
                     continue
                 tid = text(item['type_id'])
                 classes.append({'type_id': tid, 'type_name': text(item['type_name'])})
-                ext = as_dict(item.get('type_extend'))
+                ext = item.get('type_extend')
+                if isinstance(ext, list):
+                    merged = {}
+                    for one in ext:
+                        if isinstance(one, dict):
+                            merged.update(one)
+                    ext = merged
+                ext = as_dict(ext)
                 groups = []
                 for key, name in self.FILTER_NAMES.items():
                     values = [v for v in (text(x) for x in text(ext.get(key)).split(',')) if v]
@@ -1377,9 +1385,36 @@ class YT4K(object):
                         })
                 if groups:
                     filters[tid] = groups
+            if not classes:
+                classes = self._types_from_index()
             return {'class': classes, 'filters': filters} if classes else {}
         got = http_cached('yt:nav', self.HOME_TTL, build)
         return got or {'class': [], 'filters': {}}
+
+    def _types_from_index(self):
+        """nav 接口偶尔被风控挡掉（返回空），但首页推荐是通的。
+
+        推荐条目里通常带 type_id / type_name，拿它反推分类表，
+        通用分类才有机会查到影探 —— 否则影探会永远缺席。
+        """
+        try:
+            data = self.cms('index_video', {'token': ''})
+        except Exception:
+            return []
+        seen, out = set(), []
+        for item in as_list(data.get('list')):
+            if not isinstance(item, dict):
+                continue
+            for one in as_list(item.get('vlist')):
+                if not isinstance(one, dict):
+                    continue
+                tid = text(one.get('type_id') or one.get('typeId'))
+                tname = text(one.get('type_name') or one.get('typeName'))
+                if not tid or not tname or tid in seen:
+                    continue
+                seen.add(tid)
+                out.append({'type_id': tid, 'type_name': tname})
+        return out
 
     def home_vod(self):
         def build():
@@ -12504,6 +12539,8 @@ class Spider(_BaseSpider):
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
     FILL_BUDGET = 5.0      # 首屏凑线路的最长等待（秒）：宁可多等，也别只出一个源
     FILL_FULL = 8.0        # 本金源只有一两条线路时，等其它源补上来的上限
+    FILL_YT = 8.0          # 影探最全（自带片帝/河豚/天堂/找剧），从别的源进来时多等它一会
+    FILL_YT_CAP = 6.5      # 但最多为它多等这么久：影探真挂了不能一直卡着
     TAIL_WAIT = 0.5        # 攒够线路后再收尾这么久，把刚回来的源一起带上
     PLAY_HEAD = 2.5        # 本线路超过这么久没出地址才换源
     # 注意：坏线路一般 0.3~0.5s 就返回空，不会等满；2.5s 是为了不误杀
@@ -12900,10 +12937,12 @@ class Spider(_BaseSpider):
              ('doc', '纪录片', {'sz': '23'}))
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
     UKEYS = (('类型', 'genre'), ('地区', 'area'), ('年份', 'year'), ('排序', 'sort'))
-    UMAP = {'xj': {'genre': 'class', 'area': 'area', 'year': 'year', 'sort': 'sort'},
+    UMAP = {'yt': {'genre': 'class', 'area': 'area', 'year': 'year', 'sort': 'by'},
+            'xj': {'genre': 'class', 'area': 'area', 'year': 'year', 'sort': 'sort'},
             'gg': {'genre': '类型', 'area': '地区', 'sort': '排序'},
             'ff': {'genre': 'type', 'area': 'area', 'year': 'year', 'sort': 'sort'}}
-    UF_TTL = 600
+    UF_EXTRA = ('yt', 'zj', 'jn', 'sk')   # 分类 id 靠首页动态识别的源
+    UF_TTL = 900
     UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
     UF_PG_TTL = 240        # 合并结果缓存时长
     UF_SRC = 3             # 够 3 个源都出了片就提前返回，不死等卡死的源
@@ -12911,7 +12950,8 @@ class Spider(_BaseSpider):
     PREFETCH_PAGES = False  # 首页阶段预热通用页第一页（默认关，见 _uf_prewarm）
 
     def _uf_classes(self):
-        if not self._uf_catalog()['opts']:
+        cat = self._uf_catalog()
+        if not (cat.get('opts') or cat.get('tid')):
             return []
         return [{'type_id': 'U|' + key, 'type_name': '通用·' + name}
                 for key, name, _mp in self.UCATS]
@@ -12980,7 +13020,7 @@ class Spider(_BaseSpider):
         now = time.time()
         if cat.get('at') and now - cat['at'] < self.UF_TTL:
             return cat
-        want = set()
+        want = set(self.UF_EXTRA)
         for key, _n, mp in self.UCATS:
             want.update(mp.keys())
         box = {}
@@ -12994,7 +13034,29 @@ class Spider(_BaseSpider):
             except Exception:
                 return
 
-        box = self._fan_tags(sorted(want), work, 2.5)
+        pri = {t: i for i, t in enumerate(self.UF_EXTRA)}
+        box = self._fan_tags(sorted(want, key=lambda t: (pri.get(t, 9), t)),
+                             work, 4.5)
+        # 先摆静态映射（下面校验过的老源），再用各源自己首页里报的分类名
+        # 猜一遍剩余分类：影探/找剧/橘汁/四源4K 的分类 id 是服务端下发的，
+        # 没法写死，只能按「电影/电视剧/综艺/动漫/短剧/纪录片」这些名字去认。
+        tidmap = {}
+        for key, _name, mp in self.UCATS:
+            tidmap[key] = dict(mp)
+        for tag in self.ORDER:
+            data = box.get(tag)
+            if not isinstance(data, dict):
+                continue
+            for c in as_list(data.get('class')):
+                if not isinstance(c, dict):
+                    continue
+                cid = text(c.get('type_id'))
+                cname = text(c.get('type_name'))
+                if not cid or not cname:
+                    continue
+                key = self._uf_which(cname)
+                if key and not tidmap.get(key, {}).get(tag):
+                    tidmap[key][tag] = cid
         opts = {}
         for tag in self.ORDER:
             data = box.get(tag)
@@ -13003,7 +13065,7 @@ class Spider(_BaseSpider):
             fl = data.get('filters') or {}
             m = self.UMAP.get(tag) or {}
             for key, _name, mp in self.UCATS:
-                tid = mp.get(tag)
+                tid = tidmap[key].get(tag)
                 if tid is None:
                     continue
                 items = fl.get(tid)
@@ -13025,12 +13087,80 @@ class Spider(_BaseSpider):
                             if not lab:
                                 continue
                             bucket.setdefault(lab, {})[tag] = o.get('v')
-        if opts:
-            self._uf = {'at': now, 'opts': opts}
+        live = {k: dict(v) for k, v in tidmap.items() if v}
+        if opts or live:
+            self._uf = {'at': now, 'opts': opts, 'tid': live}
         else:
-            # 一个源都没给出筛选（例如全挂）：别把空结果缓存 10 分钟
-            self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}}
+            # 一个源都没给出分类（例如全挂）：别把空结果缓存 10 分钟
+            self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {}}
         return self._uf
+
+    def _uf_ensure(self, ucat, mapping):
+        """目录里没认出影探/找剧/橘汁/四源4K 时，本页现场补一次识别。
+
+        这些源的分类 id 由服务端下发，只能问它的首页；而影探首页偶尔被风控
+        挡住，10 分钟只建一次的目录就会一直缺它 —— 这样通用分类永远只剩小鸡。
+        这里带 120 秒冷却，最多每两分钟补问一次，不会变成请求风暴。
+        """
+        lacks = [t for t in self.UF_EXTRA if t not in mapping]
+        if not lacks:
+            return mapping
+        now = time.time()
+        stamp = self.__dict__.setdefault('_uf_try', {})
+        lacks = [t for t in lacks if now - stamp.get(t, 0) > 120.0]
+        if not lacks:
+            return mapping
+        def work(tag, box):
+            ob = self._src(tag)
+            if ob is None:
+                return
+            box[tag] = ob.homeContent(True) or {}
+
+        for tag in lacks:
+            stamp[tag] = now
+        subs = self._fan_tags(lacks, work, 3.0)
+        for tag in lacks:
+            data = subs.get(tag)
+            if not isinstance(data, dict):
+                continue
+            for c in as_list(data.get('class')):
+                if not isinstance(c, dict):
+                    continue
+                if self._uf_which(text(c.get('type_name'))) != ucat:
+                    continue
+                cid = text(c.get('type_id'))
+                if cid:
+                    mapping = dict(mapping)
+                    mapping[tag] = cid
+                    cat = self.__dict__.get('_uf')
+                    if isinstance(cat, dict) and isinstance(cat.get('tid'), dict):
+                        cat['tid'].setdefault(ucat, {})[tag] = cid
+                    break
+        return mapping
+
+    # 分类名 -> 通用分类：按顺序认，先特殊后一般（「短剧」不能被「电视剧」抢走）
+    UF_GUESS = (('doc', ('纪录',)),
+                ('short', ('短剧', '竖屏', '微短')),
+                ('anime', ('动漫', '动画', '番剧', '国漫')),
+                ('variety', ('综艺', '真人秀')),
+                ('movie', ('电影', '片库', '影片')),
+                ('tv', ('电视剧', '连续剧', '剧集', '剧场', '剧')))
+
+    @classmethod
+    def _uf_which(cls, cname):
+        """一个分类名只能归到唯一一个通用分类，避免重复占位。"""
+        name = text(cname)
+        if not name:
+            return ''
+        for key, words in cls.UF_GUESS:
+            if any(w in name for w in words):
+                return key
+        return ''
+
+    @classmethod
+    def _uf_guess(cls, ucat, cname):
+        """这个分类名是不是属于 ucat（给测试/外部调用留的判定）。"""
+        return cls._uf_which(cname) == ucat
 
     def _uf_filters(self, ucat):
         """四组筛选。年份按「最近在前」排（2026→2025→2024…），其余保持源给的顺序。
@@ -13138,11 +13268,8 @@ class Spider(_BaseSpider):
         return (0, 0, 0)
 
     def _uf_category(self, ucat, pg, extend):
-        mapping = {}
-        for key, _name, mp in self.UCATS:
-            if key == ucat:
-                mapping = mp
-                break
+        mapping = (self._uf_catalog().get('tid') or {}).get(ucat) or {}
+        mapping = self._uf_ensure(ucat, mapping)
         page = page_of(pg)
         if not mapping:
             return {'list': [], 'page': page, 'pagecount': page, 'total': 0,
@@ -13188,6 +13315,7 @@ class Spider(_BaseSpider):
                         _note('swallow', 'Spider._uf_category', _e)
             th = threading.Thread(target=run)
             th.daemon = True
+            th.tag = tag
             th.start()
             ths.append(th)
         # 等「够多个源」而不是死等预算：3 个源都有片、且已过 2.5s 就先返回，
@@ -13197,7 +13325,9 @@ class Spider(_BaseSpider):
         while time.time() < deadline:
             n_src = len([1 for v in box.values()
                          if isinstance(v, dict) and (v.get('list') or [])])
-            if n_src >= self.UF_SRC and time.time() - start >= 2.5:
+            yt_alive = any(getattr(t, 'tag', '') == 'yt' and t.is_alive()
+                           for t in ths)
+            if n_src >= self.UF_SRC and time.time() - start >= 2.5 and not yt_alive:
                 break
             if not any(t.is_alive() for t in ths):
                 break
@@ -13581,7 +13711,7 @@ class Spider(_BaseSpider):
             time.sleep(0.04)
         return False
 
-    def _wait_yield(self, box, ths, base_lines, budget, yt_ok=False):
+    def _wait_yield(self, box, ths, base_lines, budget, tag=''):
         """首屏策略：等「多个源」回来，而不是等「凑够几条线路」。
 
         原来的判据是「线路数 >= FILL_ENOUGH(5) 就收工」，结果只要有一个源
@@ -13599,11 +13729,17 @@ class Spider(_BaseSpider):
             n_line = have + self._count_lines(box)
             # 够 3 个源且 8 条线路就收工；线路已很多（12+）且等过 3 秒也收工，
             # 说明剩下的源确实没有这部片，不必耗满 5 秒。
+            # 影探是唯一自带「片帝/河豚/天堂/小鸡/找剧」全线路的源，
+            # 它还没回来就不能收工 —— 否则用户从小鸡点进去永远只有小鸡那三条。
+            rich_wait = (tag != 'yt'
+                         and time.time() - start < self.FILL_YT_CAP
+                         and any(getattr(t, 'tag', '') == 'yt' and t.is_alive()
+                                 for t in ths))
             hit_enough = ((n_src >= self.FILL_SRC and n_line >= self.FILL_ENOUGH)
                           or (n_line >= 12 and time.time() - start >= 3.0)
                           or (n_src >= 2 and n_line >= 6
                               and time.time() - start >= 3.5))
-            if hit_enough:
+            if hit_enough and not rich_wait:
                 if enough_at is None:
                     enough_at = time.time()
                 elif time.time() - enough_at >= self.TAIL_WAIT:
@@ -13767,7 +13903,9 @@ class Spider(_BaseSpider):
         # 这时候用户点进去只会看到一个源，必须多等一会儿让影探/找剧/FoFo 补上来。
         # 本金源线路已经够多就按常规预算走，不为「多几个源」硬拖。
         budget = self.FILL_BUDGET if len(base_lines) >= 3 else self.FILL_FULL
-        self._wait_yield(box, ths, base_lines, budget, yt_ok=(tag == 'yt'))
+        if tag != 'yt' and len(base_lines) < 6:
+            budget = self.FILL_YT        # 线路不全：等影探把整张线路表带回来
+        self._wait_yield(box, ths, base_lines, budget, tag=tag)
 
         lines = list(base_lines) + self._digest_box(tag, box, cid)
         fresh = self._pack(dict(vod), lines)
