@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ============================================================================
 #  hb —— 合并门面
-#  由 tvtool 生成（模板版本 0.4）。这是一个"空门面"：本身没有任何源，
+#  由 tvtool 生成（模板版本 0.5）。这是一个"空门面"：本身没有任何源，
 #  先把源合并进来，再拿去 TVBox 里用。
 #
 #  结构：
@@ -1500,6 +1500,12 @@ class Spider(_BaseSpider):
     SEARCH_LIMIT = 60
     CAT_LIMIT = 40
 
+    # 首页/搜索最多等多久（秒）。TVBox 那边有硬超时，串行拉源很容易拖到空白。
+    HOME_BUDGET = 8
+    SEARCH_BUDGET = 8
+
+    _SRC_LOCK = threading.RLock()
+
     def __init__(self):
         self._cache = {}
         self._maker_map = None
@@ -1531,32 +1537,37 @@ class Spider(_BaseSpider):
         return makers
 
     def _src(self, tag):
-        ob = self._cache.get(tag)
-        if ob is not None:
-            return ob
-        if self._maker_map is None:
-            self._maker_map = {}
-            try:
-                for t, cls in self._build():
-                    self._maker_map[t] = cls
-            except Exception:
-                self._maker_map = {}
-        cls = self._maker_map.get(tag)
+        with self._SRC_LOCK:
+            ob = self._cache.get(tag)
+            if ob is not None:
+                return ob
+            if self._maker_map is None:
+                m = {}
+                try:
+                    for t, cls in self._build():
+                        m[t] = cls
+                except Exception:
+                    m = {}
+                self._maker_map = m
+            cls = self._maker_map.get(tag)
         if cls is None:
             return None
+        # 实例化和 init 放锁外：有的源 init 要联网握手，不能堵住别的源
         try:
             ob = cls()
         except Exception:
             return None
-        for ext in ('{}', ''):
+        try:
+            ob.init('{}')
+        except TypeError:
             try:
-                ob.init(ext)
-                break
-            except TypeError:
-                continue
+                ob.init('')
             except Exception:
-                continue
-        self._cache[tag] = ob
+                pass
+        except Exception:
+            pass
+        with self._SRC_LOCK:
+            self._cache[tag] = ob
         return ob
 
     def _label(self, tag):
@@ -1582,21 +1593,52 @@ class Spider(_BaseSpider):
                 return [str(cid)]
         return [key]
 
+    # ---------------- 并行取源 ----------------
+    def _fanout(self, tags, fn, budget):
+        """并行跑每个源，超过预算还没回来的这次先不用（线程自己会结束）。"""
+        got = {}
+        lock = threading.Lock()
+
+        def work(tag):
+            try:
+                v = fn(tag)
+            except Exception:
+                return
+            if v:
+                with lock:
+                    got[tag] = v
+
+        ths = []
+        for tag in tags:
+            th = threading.Thread(target=work, args=(tag,))
+            th.daemon = True
+            th.start()
+            ths.append(th)
+        end = time.time() + budget
+        for th in ths:
+            th.join(max(0.02, end - time.time()))
+        with lock:
+            return dict(got)
+
     # ---------------- 首页 ----------------
     def homeContent(self, filter=True):
-        # 通用分类在前，各源自己的分类附在后面（名称带来源标签）
+        # 通用分类无条件先返回，源慢/挂了界面也还有东西可点
         classes = [{'type_id': 'U|' + k, 'type_name': n} for k, n in self.UCATS]
         filters = {}
-        cache = {}
-        for tag in self.ORDER:
+
+        def grab(tag):
             ob = self._src(tag)
             if ob is None:
-                continue
-            try:
-                home = ob.homeContent(True) or {}
-            except Exception:
-                continue
+                return None
+            return ob.homeContent(True) or {}
+
+        got = self._fanout(self.ORDER, grab, self.HOME_BUDGET)
+        cache = {}
+        for tag in self.ORDER:
+            home = got.get(tag) or {}
             cats = [c for c in (home.get('class') or []) if isinstance(c, dict)]
+            if not cats:
+                continue
             cache[tag] = cats
             for c in cats:
                 classes.append({'type_id': '%s:%s' % (tag, c.get('type_id')),
@@ -1663,23 +1705,24 @@ class Spider(_BaseSpider):
 
     # ---------------- 搜索 ----------------
     def searchContent(self, key, quick=False, pg='1'):
+        def grab(tag):
+            ob = self._src(tag)
+            if ob is None:
+                return None
+            items = []
+            if hasattr(ob, 'searchContent'):
+                got = ob.searchContent(key, quick, str(pg)) or {}
+                items = got.get('list') or []
+            elif hasattr(ob, 'search'):
+                items = ob.search(key, int(pg)) or []
+            return items
+
+        got = self._fanout(self.ORDER, grab, self.SEARCH_BUDGET)
         out = []
         for tag in self.ORDER:
             if len(out) >= self.SEARCH_LIMIT:
                 break
-            ob = self._src(tag)
-            if ob is None:
-                continue
-            items = []
-            try:
-                if hasattr(ob, 'searchContent'):
-                    got = ob.searchContent(key, quick, str(pg)) or {}
-                    items = got.get('list') or []
-                elif hasattr(ob, 'search'):
-                    items = ob.search(key, int(pg)) or []
-            except Exception:
-                items = []
-            for it in items:
+            for it in got.get(tag) or []:
                 if not isinstance(it, dict):
                     continue
                 it = dict(it)
