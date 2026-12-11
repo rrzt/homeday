@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181436'
+CODE_VERSION = '20261117.181437'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -12489,15 +12489,16 @@ class Spider(_BaseSpider):
     # 稀饭聚合下发给子源的线路前缀，digest 时不要再套一层源名
     SUB_LABELS = ('稀饭', 'GiriGiri', '次元城', 'OmoFun')
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
-    FILL_BUDGET = 2.2      # 首屏凑线路的最长等待（秒）
-    TAIL_WAIT = 0.25       # 攒够 5 条后只收尾这么一下，其余交给后台 topup
+    FILL_BUDGET = 5.0      # 首屏凑线路的最长等待（秒）：宁可多等，也别只出一个源
+    TAIL_WAIT = 0.5        # 攒够线路后再收尾这么久，把刚回来的源一起带上
     PLAY_HEAD = 2.5        # 本线路超过这么久没出地址才换源
     # 注意：坏线路一般 0.3~0.5s 就返回空，不会等满；2.5s 是为了不误杀
     # 「咕噜·新咕噜4K」这类要 2s 才出地址的正常线路（实测被 1.5s 切走过）
     PLAY_BUDGET = 7.0      # 单条线路（本源内部重试）的总时长上限（秒）
     PLAY_ALT_BUDGET = 4.5  # 本线路彻底死了以后，回查同片其它线路的总时长
     PLAY_ALT_TRY = 1.8     # 每条候选线路最多给这么久
-    FILL_ENOUGH = 5        # 攒够 5 条线路就渲染首屏，不再干等
+    FILL_ENOUGH = 8        # 线路数到 8 条才算「够」，配合 FILL_SRC 一起判断
+    FILL_SRC = 3           # 至少 3 个源回来才提前收工（只有 1 个源就是上面那个 bug）
     TOPUP_BUDGET = 12.0    # 后台补齐的最长等待
     SEARCH_BUDGET = 2.8      # 影探 2.1s 就回来，其余源最多再等 0.7s
     HOME_BUDGET = 8.0
@@ -12841,7 +12842,9 @@ class Spider(_BaseSpider):
             'gg': {'genre': '类型', 'area': '地区', 'sort': '排序'},
             'ff': {'genre': 'type', 'area': 'area', 'year': 'year', 'sort': 'sort'}}
     UF_TTL = 600
-    UF_BUDGET = 4.5
+    UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
+    UF_PG_TTL = 240        # 合并结果缓存时长
+    UF_SRC = 3             # 够 3 个源都出了片就提前返回，不死等卡死的源
 
     def _uf_classes(self):
         if not self._uf_catalog()['opts']:
@@ -12880,6 +12883,14 @@ class Spider(_BaseSpider):
         def run():
             try:
                 self._uf_catalog()
+                # 顺手把「通用·电影」第一页也拼好（后台做）。用户点进来直接
+                # 命中缓存，十个源一次到齐，不会先看到一两个源再慢慢长。
+                try:
+                    if (self._uf_catalog().get('opts') or {}):
+                        for _cat in ('movie', 'tv'):
+                            self._uf_category(_cat, '1', {})
+                except Exception as _e:
+                    _note('swallow', '_uf_prewarm.page', _e)
             finally:
                 try:
                     self._uf['building'] = False
@@ -12954,6 +12965,12 @@ class Spider(_BaseSpider):
         return self._uf
 
     def _uf_filters(self, ucat):
+        """四组筛选。年份按「最近在前」排（2026→2025→2024…），其余保持源给的顺序。
+
+        原来统一按字符串升序排，年份变成 2019、2020、…、2026，最新的反而在最右边，
+        点起来要一路往右划。类型/地区/排序则不该重排——各源给的顺序本身有含义
+        （比如「默认/最热/评分/最新」），按字典序排会打乱。
+        """
         opts = (self._uf_catalog().get('opts') or {}).get(ucat) or {}
         out = []
         for cn, un in self.UKEYS:
@@ -12961,7 +12978,14 @@ class Spider(_BaseSpider):
             if not bucket:
                 continue
             vals = [{'n': k, 'v': k} for k in bucket.keys()]
-            vals.sort(key=lambda x: (0 if x['n'] in ('全部', '默认') else 1, x['n']))
+            head = [v for v in vals if v['n'] in ('全部', '默认')]
+            rest = [v for v in vals if v['n'] not in ('全部', '默认')]
+            if un == 'year':
+                def _yk(item):
+                    m = re.search(r'(\d{4})', item['n'])
+                    return -(int(m.group(1)) if m else 0)
+                rest.sort(key=_yk)
+            vals = head + rest
             out.append({'key': cn, 'name': cn, 'value': vals})
         return out
 
@@ -13023,6 +13047,28 @@ class Spider(_BaseSpider):
                 out[sk] = allval[tag]
         return out
 
+    @staticmethod
+    def _item_time(it):
+        """从条目里抠出「更新时间」用于排序：日期 > 年份 > 无。
+
+        各源给的字段不统一：小鸡把日期写在 vod_remarks（"2026年07月18日上映"），
+        四源4K 用 vod_year，找剧用 "更新至12集"。这里统一折成 (年,月,日)，
+        让通用分类能跨源按时间交错，而不是一个源排完再排下一个。
+        """
+        txt = ' '.join([str(it.get('vod_remarks') or ''),
+                        str(it.get('vod_year') or ''),
+                        str(it.get('vod_pubdate') or '')])
+        m = re.search(r'(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})', txt)
+        if m:
+            return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        m = re.search(r'(\d{4})\s*年\s*(\d{1,2})\s*月', txt)
+        if m:
+            return (int(m.group(1)), int(m.group(2)), 0)
+        m = re.search(r'(\d{4})', txt)
+        if m:
+            return (int(m.group(1)), 0, 0)
+        return (0, 0, 0)
+
     def _uf_category(self, ucat, pg, extend):
         mapping = {}
         for key, _name, mp in self.UCATS:
@@ -13033,6 +13079,18 @@ class Spider(_BaseSpider):
         if not mapping:
             return {'list': [], 'page': page, 'pagecount': page, 'total': 0,
                     'limit': 40}
+        # 通用页合并结果缓存：壳翻页/返回再进不会重跑一遍十个源，
+        # 也避免「首屏只有小半个源、过一会儿才补齐」的观感。
+        ck = 'U|%s|%s|%s' % (ucat, page,
+                             json.dumps(extend or {}, sort_keys=True, ensure_ascii=False))
+        pgcache = self.__dict__.setdefault('_uf_pg', {})
+        hit = pgcache.get(ck)
+        if hit:
+            # 只「一个源」的合并结果不能缓存太久：用户下一次进来看不到别的源，
+            # 会以为永远只有一个源。给 20 秒重试窗口，够下一个源醒过来。
+            ttl = self.UF_PG_TTL if hit[2] >= 2 else 20.0
+            if time.time() - hit[0] < ttl:
+                return hit[1]
         box = {}
 
         def work(tag, box):
@@ -13050,7 +13108,30 @@ class Spider(_BaseSpider):
             except Exception as exc:
                 _note('uf-cat', tag, exc)
 
-        box = self._fan(work, self.UF_BUDGET)
+        box = {}
+        ths = []
+        for tag in self.ORDER:
+            def run(t=tag):
+                try:
+                    work(t, box)
+                except Exception as _e:
+                    _note('swallow', 'Spider._uf_category', _e)
+            th = threading.Thread(target=run)
+            th.daemon = True
+            th.start()
+            ths.append(th)
+        # 等「够多个源」而不是死等预算：3 个源都有片、且已过 2.5s 就先返回，
+        # 免得一个卡死的源把整页拖到 6.5s；到点还没够就照实给已有的。
+        start = time.time()
+        deadline = start + self.UF_BUDGET
+        while time.time() < deadline:
+            n_src = len([1 for v in box.values()
+                         if isinstance(v, dict) and (v.get('list') or [])])
+            if n_src >= self.UF_SRC and time.time() - start >= 2.5:
+                break
+            if not any(t.is_alive() for t in ths):
+                break
+            time.sleep(0.05)
         pri = getattr(self, 'CARD_PRI', {})
         order = list(self.ORDER)
         tags = sorted(box.keys(),
@@ -13076,9 +13157,24 @@ class Spider(_BaseSpider):
                 it['vod_remarks'] = ('[%s] %s'
                                      % (self.LABELS.get(tag, tag), note)).strip()
                 items.append(it)
-        return {'list': items, 'page': page,
-                'pagecount': page + 1 if items else page,
-                'total': len(items), 'limit': 40}
+        # 先按源优先级稳定排序（决定同一天的先后），再按更新时间倒序整体排，
+        # 结果是「各源的片按时间穿插」，最新更新的排在最前面。
+        idx = {id(x): i for i, x in enumerate(items)}
+        try:
+            items.sort(key=lambda x: (tuple(-v for v in self._item_time(x)),
+                                      idx[id(x)]))
+        except Exception as exc:
+            _note('uf-sort', ucat, exc)
+        out = {'list': items, 'page': page,
+               'pagecount': page + 1 if items else page,
+               'total': len(items), 'limit': 40}
+        n_src = len([1 for v in box.values()
+                     if isinstance(v, dict) and (v.get('list') or [])])
+        pgcache[ck] = (time.time(), out, n_src)
+        if len(pgcache) > 40:
+            for k in list(pgcache)[:10]:
+                pgcache.pop(k, None)
+        return out
 
     def categoryContent(self, tid, pg='1', filter=True, extend=None):
         if self._diag is not None:
@@ -13416,22 +13512,32 @@ class Spider(_BaseSpider):
         return False
 
     def _wait_yield(self, box, ths, base_lines, budget, yt_ok=False):
-        """首屏策略：攒够 FILL_ENOUGH 条就开始收工，再收 TAIL_WAIT 秒给足。
+        """首屏策略：等「多个源」回来，而不是等「凑够几条线路」。
 
-        壳拿到 detailContent 后不会原地追加线路，所以「先给 5 条、后面慢慢
-        加载」在壳侧不成立 —— 达到 5 条后仍要在预算内把已回源的线路全带上，
-        一次给足；预算内没回来的源由 _topup 后台补完写回缓存（重进即全量）。
+        原来的判据是「线路数 >= FILL_ENOUGH(5) 就收工」，结果只要有一个源
+        回得快（小鸡一次就给 8~10 条），立刻满足条件，影探/找剧/FoFo 这些
+        慢一点但线路最全的源全被剪掉 —— 用户点进去只看到一个源的线路。
+        现在按「回源的源数」判断：够 FILL_SRC 个源、且线路数够 FILL_ENOUGH，
+        再收 TAIL_WAIT 秒把刚好压线的源带上；线程跑完或到预算也收工。
         """
         start = time.time()
         deadline = start + budget
         have = len(base_lines)
         enough_at = None
         while time.time() < deadline:
-            if have + self._count_lines(box) >= self.FILL_ENOUGH:
+            n_src = len([1 for v in list(box.values()) if isinstance(v, dict)])
+            n_line = have + self._count_lines(box)
+            # 够 3 个源且 8 条线路就收工；线路已很多（12+）且等过 3 秒也收工，
+            # 说明剩下的源确实没有这部片，不必耗满 5 秒。
+            hit_enough = ((n_src >= self.FILL_SRC and n_line >= self.FILL_ENOUGH)
+                          or (n_line >= 12 and time.time() - start >= 3.0)
+                          or (n_src >= 2 and n_line >= 6
+                              and time.time() - start >= 3.5))
+            if hit_enough:
                 if enough_at is None:
                     enough_at = time.time()
                 elif time.time() - enough_at >= self.TAIL_WAIT:
-                    return True              # 够了，再多收一小会儿就出
+                    return True
             if not any(t.is_alive() for t in ths):
                 return True                  # 所有源都跑完了
             time.sleep(0.04)
@@ -13743,22 +13849,48 @@ class Spider(_BaseSpider):
         got = box.get('r')
         if kish_play_ok(got):
             return got
-        # 本线路再等到总预算上限；仍为空就回查同片其它线路（缓存里的线路表），
-        # 这一步是「某个源今晚挂了、但片还能看」的最后一道保险。
+        # 本源没在 head 时间内出地址：立刻并行让「同片其它线路」开跑，
+        # 谁的地址先到就用谁的。串行做的话，本源慢 7 秒 + 换源 4.5 秒，
+        # 一集要等十几秒——用户看到的就是「点了没反应」。
+        altbox = {}
+
+        def alt_work():
+            try:
+                altbox['r'] = self._play_alt(tag, cid, ep, id)
+            except Exception as exc:
+                _note('play-alt', tag, exc)
+
+        alt_th = None
         if th is not None and th.is_alive():
-            th.join(max(0.1, self.PLAY_BUDGET - head))
-            got = box.get('r')
-            if kish_play_ok(got):
-                return got
-        try:
-            alt = self._play_alt(tag, cid, ep, id)
-        except Exception as exc:
-            _note('play-alt', tag, exc)
-            alt = None
+            alt_th = threading.Thread(target=alt_work)
+            alt_th.daemon = True
+            alt_th.start()
+        deadline = time.time() + max(0.2, self.PLAY_BUDGET - head)
+        while time.time() < deadline:
+            if kish_play_ok(box.get('r')):
+                return box['r']
+            if kish_play_ok(altbox.get('r')):
+                return altbox['r']
+            busy = ((th is not None and th.is_alive())
+                    or (alt_th is not None and alt_th.is_alive()))
+            if not busy:
+                break
+            time.sleep(0.05)
+        got = box.get('r')
+        if kish_play_ok(got):
+            return got
+        alt = altbox.get('r')
         if kish_play_ok(alt):
             return alt
+        if alt_th is None:              # 本源线程早就结束了，在这里补一次换源
+            try:
+                alt = self._play_alt(tag, cid, ep, id)
+            except Exception as exc:
+                _note('play-alt', tag, exc)
+                alt = None
+            if kish_play_ok(alt):
+                return alt
         return got if isinstance(got, dict) else empty
 
 # 部分内核按小写 spider 取类
 spider = Spider
-#（注：内容由AI生成）
