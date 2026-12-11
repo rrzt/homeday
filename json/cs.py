@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181458'
+CODE_VERSION = '20261117.181459'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -12570,7 +12570,8 @@ class Spider(_BaseSpider):
         self._cat = {}             # 分类首页缓存，防止来回切页重复打接口
         self._diag = None          # 非 None 时进入诊断中心模式
         self._home_win = ('', 0.0)  # 上次成功出首页的源，优先复用
-        self._uf = {'at': 0.0, 'opts': {}}   # 通用分类的筛选能力表（懒加载）
+        self._uf = {'at': 0.0, 'opts': {}, 'tid': {}}   # 通用分类目录（懒加载）
+        self._uf_lock = threading.Lock()
         try:
             self._build({})
         except Exception as _e:
@@ -12830,6 +12831,16 @@ class Spider(_BaseSpider):
         return out
 
     def homeContent(self, filter=True):
+        try:
+            return self._home_entry(filter)
+        except Exception as _e:
+            _note('home-fail', '', _e)
+            # 兜底：至少把通用分类挂出来，壳不会整页白屏
+            return {'class': [{'type_id': 'U|' + k, 'type_name': '通用·' + nm}
+                              for k, nm, _mp in self.UCATS],
+                    'filters': {}, 'list': []}
+
+    def _home_entry(self, filter=True):
         if self._diag is not None:
             return self._diag.homeContent(filter)
         now = time.time()
@@ -12856,7 +12867,10 @@ class Spider(_BaseSpider):
             chain.remove(last[0])
             chain.insert(0, last[0])
         chosen = None
+        deadline = time.time() + 9.0     # 首页总时限：超过就先拿现有结果
         for tag in chain:
+            if time.time() > deadline:
+                break
             got = self._home_one(tag, filter)
             if not got:
                 continue
@@ -12953,11 +12967,15 @@ class Spider(_BaseSpider):
     UF_SRC = 3             # 够 3 个源都出了片就提前返回，不死等卡死的源
     NET_MAX = 3            # 同时对多少个源发请求：开大会被 WAF 当成爬虫
     PREFETCH_PAGES = False  # 首页阶段预热通用页第一页（默认关，见 _uf_prewarm）
+    PREFETCH_CATALOG = True  # 首页后台建分类目录；壳加载慢/白屏时改 False（首次进通用页再建）
 
     def _uf_classes(self):
-        cat = self._uf_catalog()
-        if not (cat.get('opts') or cat.get('tid')):
-            return []
+        """首页顶部的通用分类。目录没建好也照样返回，筛选等目录就绪再挂。
+
+        以前这里会同步跑一遍目录采集（对 9 个源各发一次 homeContent），
+        首页就被拖到十几秒，壳直接超时显示白屏。现在只读现状，绝不在
+        首页主线程里发请求。
+        """
         return [{'type_id': 'U|' + key, 'type_name': '通用·' + name}
                 for key, name, _mp in self.UCATS]
 
@@ -12983,13 +13001,14 @@ class Spider(_BaseSpider):
         return box
 
     def _uf_prewarm(self):
-        """首页阶段先把筛选能力表在后台建起来，和首页取数重叠，省 1~2 秒。"""
+        """首页阶段先把分类目录在后台建起来（不阻塞首页，失败也不影响首页）。"""
+        if not self.PREFETCH_CATALOG:
+            return
         cat = self._uf
         if cat.get('at') and time.time() - cat['at'] < self.UF_TTL:
             return
         if cat.get('building'):
             return
-        cat['building'] = True
 
         def run():
             try:
@@ -13015,7 +13034,7 @@ class Spider(_BaseSpider):
         except Exception as _e:
             _note('swallow', 'Spider._uf_prewarm', _e)
 
-    def _uf_catalog(self):
+    def _uf_catalog(self, force=False):
         """采集各源对「通用类」暴露的筛选能力（类型/地区/年份/排序）。
 
         只在需要时建一次，缓存 10 分钟：每个源各问一次 homeContent，
@@ -13025,6 +13044,21 @@ class Spider(_BaseSpider):
         now = time.time()
         if cat.get('at') and now - cat['at'] < self.UF_TTL:
             return cat
+        if cat.get('building') and now - cat.get('b_at', 0) > 15.0:
+            cat['building'] = False        # 上一次构建异常中断，别永久卡住
+        # 已经有人在建（多半是首页那边的后台预热）：直接返回现状，
+        # 不要让首页再同步建一遍 —— 两轮加起来就是对 9 个源各打两次，
+        # 影探/找剧这类开 WAF 的站会直接把 IP 拉黑，表现就是首页全白。
+        if cat.get('building') and not force:
+            return cat
+        if not self._uf_lock.acquire(False):
+            return cat
+        try:
+            if cat.get('building') and not force:
+                return cat
+            cat['building'] = True
+        finally:
+            self._uf_lock.release()
         want = set(self.UF_EXTRA)
         for key, _n, mp in self.UCATS:
             want.update(mp.keys())
@@ -13040,8 +13074,15 @@ class Spider(_BaseSpider):
                 return
 
         pri = {t: i for i, t in enumerate(self.UF_EXTRA)}
-        box = self._fan_tags(sorted(want, key=lambda t: (pri.get(t, 9), t)),
-                             work, 4.5)
+        cat['building'] = True
+        cat['b_at'] = time.time()
+        try:
+            box = self._fan_tags(sorted(want, key=lambda t: (pri.get(t, 9), t)),
+                                 work, 3.0)
+        except Exception as _e:
+            cat['building'] = False
+            _note('uf-catalog', '', _e)
+            return cat
         # 先摆静态映射（下面校验过的老源），再用各源自己首页里报的分类名
         # 猜一遍剩余分类：影探/找剧/橘汁/四源4K 的分类 id 是服务端下发的，
         # 没法写死，只能按「电影/电视剧/综艺/动漫/短剧/纪录片」这些名字去认。
@@ -13096,7 +13137,7 @@ class Spider(_BaseSpider):
         if opts or live:
             self._uf = {'at': now, 'opts': opts, 'tid': live}
         else:
-            # 一个源都没给出分类（例如全挂）：别把空结果缓存 10 分钟
+            # 一个源都没给出分类（例如全挂）：别把空结果缓存 15 分钟
             self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {}}
         return self._uf
 
@@ -13204,8 +13245,12 @@ class Spider(_BaseSpider):
             if not isinstance(fl, dict):
                 fl = {}
                 got['filters'] = fl
+            cat = self._uf
+            ready = bool(cat.get('at') and time.time() - cat['at'] < self.UF_TTL)
+            if not ready:
+                self._uf_prewarm()      # PREFETCH_CATALOG=False 时这里是空操作
             for key, _name, _mp in self.UCATS:
-                f = self._uf_filters(key)
+                f = self._uf_filters(key) if ready else []
                 if f:
                     fl['U|' + key] = f
         except Exception as exc:
@@ -13272,7 +13317,21 @@ class Spider(_BaseSpider):
             return (int(m.group(1)), 0, 0)
         return (0, 0, 0)
 
+    def _uf_wait(self, timeout=3.0):
+        """等后台把分类目录建完（最多 timeout 秒）；没人建就自己建。"""
+        cat = self._uf
+        end = time.time() + timeout
+        while time.time() < end:
+            if cat.get('at') and time.time() - cat['at'] < self.UF_TTL:
+                return True
+            if not cat.get('building'):
+                self._uf_catalog()
+                return bool(cat.get('at'))
+            time.sleep(0.05)
+        return False
+
     def _uf_category(self, ucat, pg, extend):
+        self._uf_wait(3.0)
         mapping = (self._uf_catalog().get('tid') or {}).get(ucat) or {}
         mapping = self._uf_ensure(ucat, mapping)
         page = page_of(pg)
@@ -13411,8 +13470,13 @@ class Spider(_BaseSpider):
         if self._diag is not None:
             return self._diag.categoryContent(tid, pg, filter, extend)
         if str(tid or '').startswith('U|'):
-            return self._uf_category(str(tid)[2:], pg,
-                                     extend if isinstance(extend, dict) else {})
+            try:
+                return self._uf_category(str(tid)[2:], pg,
+                                         extend if isinstance(extend, dict) else {})
+            except Exception as _e:
+                _note('uf-fail', str(tid), _e)
+                return {'list': [], 'page': 1, 'pagecount': 1, 'total': 0,
+                        'limit': 40}
         ck = None
         try:
             if str(pg) in ('1', '1.0'):
@@ -13777,10 +13841,11 @@ class Spider(_BaseSpider):
         if vv and isinstance(vv[0], dict):
             box['yt'] = self._merge_vods(box.get('yt') or {}, vv[0])
 
-    def _fill_start(self, tag, title):
+    def _fill_start(self, tag, title, skip=()):
         """其余源并发去「搜片名 → 取详情」，返回 (box, threads)。
 
         box 会被线程陆续塞数据，所以主流程可以只等一小会儿就先渲染。
+        skip 里的 tag 不再查（第二轮补线时跳过已经回来的源）。
         """
         box, ths = {}, []
         if not title:
@@ -13814,7 +13879,7 @@ class Spider(_BaseSpider):
                 _note('swallow', '_fill_start.work', _e)
 
         for tt in self.ORDER:
-            if tt == tag:
+            if tt == tag or tt in skip:
                 continue
             th = threading.Thread(target=work, args=(tt,))
             th.daemon = True
@@ -13989,6 +14054,13 @@ class Spider(_BaseSpider):
         return vod
 
     def detailContent(self, ids):
+        try:
+            return self._detail_entry(ids)
+        except Exception as _e:
+            _note('detail-fail', '', _e)
+            return {'list': []}
+
+    def _detail_entry(self, ids):
         if self._diag is not None:
             return self._diag.detailContent(ids)
         raw = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
@@ -14065,14 +14137,78 @@ class Spider(_BaseSpider):
         except Exception as _e:
             _note('swallow', 'Spider.detailContent', _e)
 
-        if any(t.is_alive() for t in ths):
+        alive = any(t.is_alive() for t in ths)
+        if alive:
             try:
                 threading.Thread(target=self._topup, daemon=True,
                                  args=(ck, vod, tag, base_lines, box, ths,
                                        cid)).start()
             except Exception as _e:
                 _note('swallow', 'Spider.detailContent', _e)
+        elif n_line < 4 or len(box) < 2:
+            # 线程全结束却几乎没补到东西（典型是第一轮「冷启动」超时）：
+            # 隔 1.2 秒再补一轮，补到的结果直接重写缓存，用户退出去再进就有。
+            try:
+                threading.Thread(target=self._fill_retry, daemon=True,
+                                 args=(ck, vod, tag, base_lines, box, cid)).start()
+            except Exception as _e:
+                _note('swallow', 'Spider.detailContent', _e)
         return result
+
+    def _fill_retry(self, ck, vod, tag, base_lines, box, cid='', delay=1.2):
+        """首屏只凑到一个源时的第二轮补线（后台跑，重写缓存）。
+
+        为什么需要它：第一次进详情往往是「冷」的 —— 找剧要先建游客会话、
+        影探要握手、枫奇要过验证码，这些准备工作第一次都要现做，于是补线
+        全部超时，只剩本金源。等这些会话建好（比如先搜一次），再进来就
+        什么都有了 —— 用户看到的就是「从搜索点进去线很多，从分类点进去
+        只有小鸡，先搜一次再点又变多了」。
+        这里不等用户手动触发，首屏返回 1.2 秒后自动把没回来的源再问一遍。
+        """
+        try:
+            lock = self.__dict__.setdefault('_retry_lock', threading.Lock())
+            extra = 0.0
+            if not lock.acquire(False):
+                return                       # 已经有一轮在跑，别叠加
+            try:
+                last = self.__dict__.get('_retry_at') or 0.0
+                extra = max(0.0, 4.0 - (time.time() - last))
+                self.__dict__['_retry_at'] = time.time() + extra
+            finally:
+                lock.release()
+            time.sleep(max(0.0, delay) + extra)
+            title = str(vod.get('vod_name') or '')
+            if not title:
+                return
+            skip = set(box.keys())
+            skip.add(tag)
+            box2, ths2 = self._fill_start(tag, title, skip=skip)
+            if not ths2:
+                return
+            self._wait_lines(box2, ths2, 6.0, 8)
+            if not box2:
+                return
+            box.update(box2)
+            lines = list(base_lines) + self._digest_box(tag, box, cid)
+            if not lines:
+                return
+            out = self._pack(dict(vod), lines)
+            n_new = len([x for x in str(out.get('vod_play_from') or '')
+                         .split('$$$') if x])
+            old = cache_get(ck)
+            n_old = 0
+            if old:
+                try:
+                    n_old = len([x for x in str((json.loads(old).get('list')
+                                                 or [{}])[0].get('vod_play_from') or '')
+                                 .split('$$$') if x])
+                except Exception:
+                    n_old = 0
+            if n_new > n_old:
+                cache_put(ck, json.dumps({'list': [out]}, ensure_ascii=False),
+                          self.CACHE_TTL)
+        except Exception as _e:
+            _note('swallow', 'Spider._fill_retry', _e)
 
     def _topup(self, ck, vod, tag, base_lines, box, ths, cid=''):
         """后台把没赶上的源等回来，再按全量线路重写一次缓存。"""
