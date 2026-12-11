@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181453'
+CODE_VERSION = '20261117.181455'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -12541,6 +12541,7 @@ class Spider(_BaseSpider):
     FILL_FULL = 8.0        # 本金源只有一两条线路时，等其它源补上来的上限
     FILL_YT = 8.0          # 影探最全（自带片帝/河豚/天堂/找剧），从别的源进来时多等它一会
     FILL_YT_CAP = 6.5      # 但最多为它多等这么久：影探真挂了不能一直卡着
+    FILL_YT_AGG = False    # 影探本站回来后再补问四站聚合壳（多拿咕噜/橘汁4K/找剧的线，代价 +6~10s）
     TAIL_WAIT = 0.5        # 攒够线路后再收尾这么久，把刚回来的源一起带上
     PLAY_HEAD = 2.5        # 本线路超过这么久没出地址才换源
     # 注意：坏线路一般 0.3~0.5s 就返回空，不会等满；2.5s 是为了不误杀
@@ -12932,7 +12933,8 @@ class Spider(_BaseSpider):
              ('variety', '综艺', {'sz': '3', 'xj': 'c_show', 'gg': '3',
                                   'fq': '3', 'ff': 'zongyi'}),
              ('anime', '动漫', {'sz': '4', 'xj': 'c_anime', 'gg': '4',
-                                'fq': '4', 'ff': 'dongman'}),
+                                'fq': '4', 'ff': 'dongman',
+                                'xf': '1'}),
              ('short', '短剧', {'sz': '20', 'gg': '5', 'fq': '5'}),
              ('doc', '纪录片', {'sz': '23'}))
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
@@ -12942,6 +12944,9 @@ class Spider(_BaseSpider):
             'gg': {'genre': '类型', 'area': '地区', 'sort': '排序'},
             'ff': {'genre': 'type', 'area': 'area', 'year': 'year', 'sort': 'sort'}}
     UF_EXTRA = ('yt', 'zj', 'jn', 'sk')   # 分类 id 靠首页动态识别的源
+    UF_BADGE = True         # 通用分类卡片挂「· N源」角标：N=这一页有几个源有同名片
+    UF_BADGE_SHOW = 2       # 至少 2 个源才挂，单源片不挂
+    UF_BADGE_IN = 'remarks'  # 角标位置：remarks=下方标签行；year=左上角年份徽标（「2026·5源」）
     UF_TTL = 900
     UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
     UF_PG_TTL = 240        # 合并结果缓存时长
@@ -13337,6 +13342,20 @@ class Spider(_BaseSpider):
         tags = sorted(box.keys(),
                       key=lambda t: (pri.get(t, 9),
                                      order.index(t) if t in order else 99))
+        # 先数一遍「同一部片有几个源都有」，用来给卡片挂「· N源」角标。
+        # 只用这一页已经拿回来的列表，不额外发任何请求，所以角标反映的是
+        # 「这次真的聚合到了几个源」，影探被风控时数字会偏小 —— 这是有意的。
+        cnt, seen = {}, set()
+        for tag in tags:
+            for it in ((box.get(tag) or {}).get('list') or [])[:40]:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get('vod_name') or '').strip()
+                if not name:
+                    continue
+                cnt.setdefault((self._base_name(name),
+                                str(it.get('vod_year') or '')), set()).add(tag)
+        yt_absent = not ((box.get('yt') or {}).get('list') or [])
         items, seen = [], set()
         for tag in tags:
             got = box.get(tag) or {}
@@ -13356,6 +13375,18 @@ class Spider(_BaseSpider):
                 note = str(it.get('vod_remarks') or '')
                 it['vod_remarks'] = ('[%s] %s'
                                      % (self.LABELS.get(tag, tag), note)).strip()
+                if self.UF_BADGE:
+                    hit = cnt.get(sig) or ()
+                    if len(hit) >= self.UF_BADGE_SHOW:
+                        # 影探这次整个没回来：数字肯定偏小，末尾加个 ? 提示重进
+                        mark = '%d源%s' % (len(hit),
+                                           '?' if (yt_absent and tag != 'yt') else '')
+                        if self.UF_BADGE_IN == 'year':
+                            # 海报左上角那个年份徽标：壳直接显示 vod_year 原文
+                            yr = str(it.get('vod_year') or '').strip()
+                            it['vod_year'] = ('%s·%s' % (yr, mark)) if yr else mark
+                        else:
+                            it['vod_remarks'] = (it['vod_remarks'] + ' · ' + mark).strip()
                 items.append(it)
         # 先按源优先级稳定排序（决定同一天的先后），再按更新时间倒序整体排，
         # 结果是「各源的片按时间穿插」，最新更新的排在最前面。
@@ -13648,6 +13679,99 @@ class Spider(_BaseSpider):
                     out.append(v)
         return out[:2]
 
+    def _fill_yt_site(self, title, variants, box):
+        """影探「本站」直查快通道：只用 cms.lyyytv.cn 一个站，2~3 秒出线路。
+
+        原来补线走的是 _src('yt')，那是四站聚合壳（影探+咕噜+橘汁+找剧），
+        它内部排队问四个站，实测 10~14 秒 —— 从小鸡点进来等不到就被剪掉，
+        于是又变成「只有小鸡三条」。这里直接拿聚合壳里的影探本站对象，
+        单站搜一次、取一次详情，片帝/河豚/天堂这些线 2~3 秒就能回来。
+        咕噜和找剧本来就是外层独立的 tag，会各自并发去查，不用在这里重复。
+        """
+        try:
+            agg = self._src('yt')
+            site = agg._src('yt') if hasattr(agg, '_src') else None
+        except Exception as _e:
+            _note('swallow', '_fill_yt_site.src', _e)
+            return False
+        if site is None or not hasattr(site, 'search') or not hasattr(site, 'detail'):
+            return False
+        pick = None
+        for kw in variants:
+            try:
+                got = site.search(kw, 1) or {}
+            except Exception:
+                continue
+            pick = strict_match(title, got.get('list') or [])
+            if pick:
+                break
+        if not pick:
+            return False
+        try:
+            data = site.detail(pick.get('vod_id')) or {}
+        except Exception as _e:
+            _note('swallow', '_fill_yt_site.detail', _e)
+            return False
+        vv = data.get('list') or []
+        if vv and isinstance(vv[0], dict):
+            box['yt'] = vv[0]
+            return True
+        return False
+
+    @staticmethod
+    def _merge_vods(base, extra):
+        """把 extra 的线路并到 base 后面，按线路名去重（同名只留先到的那条）。"""
+        if not isinstance(base, dict):
+            return extra if isinstance(extra, dict) else base
+        if not isinstance(extra, dict):
+            return base
+        out = dict(base)
+        f1 = [x for x in str(base.get('vod_play_from') or '').split('$$$') if x]
+        u1 = str(base.get('vod_play_url') or '').split('$$$')
+        f2 = [x for x in str(extra.get('vod_play_from') or '').split('$$$') if x]
+        u2 = str(extra.get('vod_play_url') or '').split('$$$')
+        names = set(f1)
+        for i, name in enumerate(f2):
+            if name in names:
+                continue
+            names.add(name)
+            f1.append(name)
+            u1.append(u2[i] if i < len(u2) else '')
+        out['vod_play_from'] = '$$$'.join(f1)
+        out['vod_play_url'] = '$$$'.join(u1)
+        return out
+
+    def _fill_yt_agg_merge(self, title, variants, box):
+        """可选：影探本站已回来后，再问一次四站聚合壳，补咕噜/橘汁4K/找剧的线。
+
+        默认关闭（FILL_YT_AGG=False）：咕噜、找剧本来就是独立 tag，外层已经
+        各查一遍；聚合壳再来一次只是多花 6~10 秒，收益只有「橘汁4K」这一路。
+        """
+        try:
+            agg = self._src('yt')
+        except Exception:
+            return
+        if agg is None:
+            return
+        pick = None
+        for kw in variants:
+            try:
+                got = agg.searchContent(kw, False, '1') or {}
+            except Exception:
+                continue
+            pick = strict_match(title, got.get('list') or [])
+            if pick:
+                break
+        if not pick:
+            return
+        try:
+            data = agg.detailContent([pick.get('vod_id')]) or {}
+        except Exception:
+            return
+        vv = data.get('list') or []
+        if vv and isinstance(vv[0], dict):
+            box['yt'] = self._merge_vods(box.get('yt') or {}, vv[0])
+
     def _fill_start(self, tag, title):
         """其余源并发去「搜片名 → 取详情」，返回 (box, threads)。
 
@@ -13660,6 +13784,10 @@ class Spider(_BaseSpider):
 
         def work(tt):
             try:
+                if tt == 'yt' and self._fill_yt_site(title, variants, box):
+                    if self.FILL_YT_AGG:
+                        self._fill_yt_agg_merge(title, variants, box)
+                    return
                 ob = self._src(tt)
                 if ob is None:
                     return
@@ -13923,7 +14051,12 @@ class Spider(_BaseSpider):
             _note('swallow', 'Spider.detailContent', _e)
         result = {'list': [fresh]}
         try:
-            cache_put(ck, json.dumps(result, ensure_ascii=False), self.CACHE_TTL)
+            n_line = len([x for x in str(fresh.get('vod_play_from') or '')
+                          .split('$$$') if x])
+            # 只出一个源、线路很少：说明别的源这次没赶上，短缓存 25 秒，
+            # 用户退出再进就会重新聚合；缓存 5 分钟会让人以为永远只有这个源。
+            ttl = self.CACHE_TTL if n_line >= 4 else 25
+            cache_put(ck, json.dumps(result, ensure_ascii=False), ttl)
         except Exception as _e:
             _note('swallow', 'Spider.detailContent', _e)
 
