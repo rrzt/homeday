@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # ============================================================================
 #  hb —— 合并门面
-#  由 tvtool 生成（模板版本 0.8）。这是一个"空门面"：本身没有任何源，
+#  由 tvtool 生成（模板版本 0.9）。这是一个"空门面"：本身没有任何源，
 #  先把源合并进来，再拿去 TVBox 里用。
 #
 #  结构：
@@ -1499,6 +1499,9 @@ class Spider(_BaseSpider):
     # 首页/搜索最多等多久（秒）。TVBox 那边有硬超时，串行拉源很容易拖到空白。
     HOME_BUDGET = 8
     SEARCH_BUDGET = 8
+    HOME_CLASS_MAX = 12   # 首页最多挂几个分类：壳会逐个预取，挂几十个必卡死
+    HOME_PER_SRC = 3      # 单个源最多贡献几个自己的分类
+    HOME_CARD_MAX = 20    # 首页首屏直接带的卡片数
 
     _SRC_LOCK = threading.RLock()
 
@@ -1618,6 +1621,22 @@ class Spider(_BaseSpider):
 
     # ---------------- 首页 ----------------
     def homeContent(self, filter=True):
+        # 任何异常都不许把首页拖成一片空白：兜底返回通用分类
+        try:
+            return self._home(filter)
+        except Exception:
+            return {'class': [{'type_id': 'U|' + k, 'type_name': n}
+                              for k, n in self.UCATS],
+                    'filters': {}, 'list': []}
+
+    def homeVideoContent(self):
+        # 有的壳不走分类、直接要首页视频墙
+        try:
+            return {'list': (self.homeContent(True) or {}).get('list') or []}
+        except Exception:
+            return {'list': []}
+
+    def _home(self, filter=True):
         # 通用分类无条件先返回，源慢/挂了界面也还有东西可点
         classes = [{'type_id': 'U|' + k, 'type_name': n} for k, n in self.UCATS]
         filters = {}
@@ -1636,14 +1655,30 @@ class Spider(_BaseSpider):
             if not cats:
                 continue
             cache[tag] = cats
+            # 关键：影视仓/TVBox 会为首页每个分类各拉一次第一页做预览墙。
+            # 源自己的分类有几十个，全挂上去 = 几十次请求，界面一直转圈。
+            # Kishuto 那边是 HOME_CLASS_MAX=12，这里同样限流。
+            take = 0
             for c in cats:
+                if len(classes) >= self.HOME_CLASS_MAX or take >= self.HOME_PER_SRC:
+                    break
                 classes.append({'type_id': '%s:%s' % (tag, c.get('type_id')),
                                 'type_name': '%s·%s' % (self._label(tag),
                                                         c.get('type_name') or '')})
+                take += 1
             if home.get('filters'):
                 filters['U|' + self.UCATS[0][0]] = home.get('filters')
         self._home_cats = cache
-        return {'class': classes, 'filters': filters, 'list': []}
+        # 顺带把首个分类的第一页塞进 list，壳不用再请求一次，首屏立刻有画面
+        cards = []
+        try:
+            if classes:
+                page = self.categoryContent(classes[0]['type_id'], '1', True, None) or {}
+                cards = [x for x in (page.get('list') or [])
+                         if isinstance(x, dict)][:self.HOME_CARD_MAX]
+        except Exception:
+            cards = []
+        return {'class': classes, 'filters': filters, 'list': cards}
 
     # ---------------- 分类 ----------------
     def categoryContent(self, tid, pg='1', filter=True, extend=None):
