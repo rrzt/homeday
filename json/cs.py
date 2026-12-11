@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181463'
+CODE_VERSION = '20261117.181465'
 UPDATE_URL = '1https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -14699,13 +14699,23 @@ class Spider(_BaseSpider):
             return self._diag.homeContent(filter)
         now = time.time()
         if self._home[1] and now - self._home[0] < self.HOME_TTL:
-            return self._home[1]
-        self._uf_prewarm()
+            # 缓存里没有通用类/筛选，读缓存也要现挂一遍
+            return self._uf_attach(self._uf_copy(self._home[1]))
         got = self._home_best(filter)
         if got:
+            # 缓存里只放"源给的原始分类+推荐"，通用分类和筛选每次现挂：
+            # 目录是后台建的，若把带/不带筛选的结果连同 90 秒一起缓存，
+            # 用户整个启动周期都会看到没有筛选的首页。
             self._home = (now, got)
-            return got
+            return self._uf_attach(self._uf_copy(got))
         return {'class': [], 'filters': {}, 'list': []}
+
+    @staticmethod
+    def _uf_copy(got):
+        out = dict(got or {})
+        out['class'] = list(out.get('class') or [])
+        out['filters'] = dict(out.get('filters') or {})
+        return out
 
     def _home_best(self, filter=True):
         """按 HOME_CHAIN 找第一个「有分类且有推荐」的源。
@@ -14736,9 +14746,7 @@ class Spider(_BaseSpider):
                 chosen = got          # 只有分类没有推荐，先记下当兜底
         if chosen is None:
             chosen = self._home_all(filter)
-        if not chosen:
-            return None
-        return self._uf_attach(chosen)
+        return chosen or None
 
     def _home_all(self, filter=True):
         def work(tag, box):
@@ -14989,10 +14997,12 @@ class Spider(_BaseSpider):
                             bucket.setdefault(lab, {})[tag] = o.get('v')
         live = {k: dict(v) for k, v in tidmap.items() if v}
         if opts or live:
-            self._uf = {'at': now, 'opts': opts, 'tid': live}
+            self._uf = {'at': now, 'opts': opts, 'tid': live,
+                        'building': False, 'b_at': 0}
         else:
             # 一个源都没给出分类（例如全挂）：别把空结果缓存 15 分钟
-            self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {}}
+            self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {},
+                        'building': False, 'b_at': 0}
         return self._uf
 
     def _uf_ensure(self, ucat, mapping):
@@ -15102,7 +15112,19 @@ class Spider(_BaseSpider):
             cat = self._uf
             ready = bool(cat.get('at') and time.time() - cat['at'] < self.UF_TTL)
             if not ready:
-                self._uf_prewarm()      # PREFETCH_CATALOG=False 时这里是空操作
+                # 以前这里只丢个后台线程就走，当次首页天然没有筛选；而首页结果
+                # 又被 HOME_TTL(90s) 缓存，整个启动周期都看不到筛选。
+                # 现在当场建一次目录（10 分钟才一次，内部 fan 预算 3 秒），
+                # 建不动就退回"先挂通用类、不带筛选"，不影响首页出内容。
+                try:
+                    self._uf_catalog()
+                except Exception as _e:
+                    _note('uf-attach.build', '', _e)
+                cat = self._uf
+                ready = bool(cat.get('at')
+                             and time.time() - cat['at'] < self.UF_TTL)
+                if not ready and cat.get('building'):
+                    ready = self._uf_wait(1.5)
             for key, _name, _mp in self.UCATS:
                 f = self._uf_filters(key) if ready else []
                 if f:
@@ -15172,15 +15194,19 @@ class Spider(_BaseSpider):
         return (0, 0, 0)
 
     def _uf_wait(self, timeout=3.0):
-        """等后台把分类目录建完（最多 timeout 秒）；没人建就自己建。"""
-        cat = self._uf
+        """等后台把分类目录建完（最多 timeout 秒）；没人建就自己建。
+
+        注意：_uf_catalog() 结束时会把 self._uf 整个换成一个新 dict，
+        所以每轮都必须重新读 self._uf，不能把引用攒在循环外面。
+        """
         end = time.time() + timeout
         while time.time() < end:
+            cat = self._uf
             if cat.get('at') and time.time() - cat['at'] < self.UF_TTL:
                 return True
             if not cat.get('building'):
                 self._uf_catalog()
-                return bool(cat.get('at'))
+                return bool(self._uf.get('at'))
             time.sleep(0.05)
         return False
 
