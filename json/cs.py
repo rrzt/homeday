@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # Experiment 3: same code, padded to ~2000 lines (size threshold test).
-# If this one loads but Experiment 1 does not, the problem is the file encoding
+# If this one loads but Experiment 1 does  not, the problem is the file encoding
 # (your editor saved it as GBK/ANSI or added a BOM), not the code.
 try:
     from base.spider import Spider as _BaseSpider
