@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181457'
+CODE_VERSION = '20261117.181458'
 UPDATE_URL = 'https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
 
 # ======================================================================
@@ -13777,11 +13777,10 @@ class Spider(_BaseSpider):
         if vv and isinstance(vv[0], dict):
             box['yt'] = self._merge_vods(box.get('yt') or {}, vv[0])
 
-    def _fill_start(self, tag, title, skip=()):
+    def _fill_start(self, tag, title):
         """其余源并发去「搜片名 → 取详情」，返回 (box, threads)。
 
         box 会被线程陆续塞数据，所以主流程可以只等一小会儿就先渲染。
-        skip 里的 tag 不再查（第二轮补线时跳过已经回来的源）。
         """
         box, ths = {}, []
         if not title:
@@ -13815,7 +13814,7 @@ class Spider(_BaseSpider):
                 _note('swallow', '_fill_start.work', _e)
 
         for tt in self.ORDER:
-            if tt == tag or tt in skip:
+            if tt == tag:
                 continue
             th = threading.Thread(target=work, args=(tt,))
             th.daemon = True
@@ -14066,68 +14065,14 @@ class Spider(_BaseSpider):
         except Exception as _e:
             _note('swallow', 'Spider.detailContent', _e)
 
-        alive = any(t.is_alive() for t in ths)
-        if alive:
+        if any(t.is_alive() for t in ths):
             try:
                 threading.Thread(target=self._topup, daemon=True,
                                  args=(ck, vod, tag, base_lines, box, ths,
                                        cid)).start()
             except Exception as _e:
                 _note('swallow', 'Spider.detailContent', _e)
-        elif n_line < 4 or len(box) < 2:
-            # 线程全结束却几乎没补到东西（典型是第一轮「冷启动」超时）：
-            # 隔 1.2 秒再补一轮，补到的结果直接重写缓存，用户退出去再进就有。
-            try:
-                threading.Thread(target=self._fill_retry, daemon=True,
-                                 args=(ck, vod, tag, base_lines, box, cid)).start()
-            except Exception as _e:
-                _note('swallow', 'Spider.detailContent', _e)
         return result
-
-    def _fill_retry(self, ck, vod, tag, base_lines, box, cid='', delay=1.2):
-        """首屏只凑到一个源时的第二轮补线（后台跑，重写缓存）。
-
-        为什么需要它：第一次进详情往往是「冷」的 —— 找剧要先建游客会话、
-        影探要握手、枫奇要过验证码，这些准备工作第一次都要现做，于是补线
-        全部超时，只剩本金源。等这些会话建好（比如先搜一次），再进来就
-        什么都有了 —— 用户看到的就是「从搜索点进去线很多，从分类点进去
-        只有小鸡，先搜一次再点又变多了」。
-        这里不等用户手动触发，首屏返回 1.2 秒后自动把没回来的源再问一遍。
-        """
-        try:
-            time.sleep(max(0.0, delay))
-            title = str(vod.get('vod_name') or '')
-            if not title:
-                return
-            skip = set(box.keys())
-            skip.add(tag)
-            box2, ths2 = self._fill_start(tag, title, skip=skip)
-            if not ths2:
-                return
-            self._wait_lines(box2, ths2, 6.0, 8)
-            if not box2:
-                return
-            box.update(box2)
-            lines = list(base_lines) + self._digest_box(tag, box, cid)
-            if not lines:
-                return
-            out = self._pack(dict(vod), lines)
-            n_new = len([x for x in str(out.get('vod_play_from') or '')
-                         .split('$$$') if x])
-            old = cache_get(ck)
-            n_old = 0
-            if old:
-                try:
-                    n_old = len([x for x in str((json.loads(old).get('list')
-                                                 or [{}])[0].get('vod_play_from') or '')
-                                 .split('$$$') if x])
-                except Exception:
-                    n_old = 0
-            if n_new > n_old:
-                cache_put(ck, json.dumps({'list': [out]}, ensure_ascii=False),
-                          self.CACHE_TTL)
-        except Exception as _e:
-            _note('swallow', 'Spider._fill_retry', _e)
 
     def _topup(self, ck, vod, tag, base_lines, box, ths, cid=''):
         """后台把没赶上的源等回来，再按全量线路重写一次缓存。"""
