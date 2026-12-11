@@ -1,7 +1,223 @@
 # -*- coding: utf-8 -*-
 # 发布版：明文源码（已移除封装层）
-CODE_VERSION = '20261117.181465'
+CODE_VERSION = '20261117.181468'
 UPDATE_URL = '1https://gh-proxy.org/https://raw.githubusercontent.com/Altoirea/API/main/Py-Online/update_kishuto.json'
+# ======================================================================
+#  Kishuto.py —— TVBox / OK影视 单文件聚合源（Python 版）
+#  文件说明 · 结构地图 · 源清单 · 模块化 · 可配置变量
+#
+#  改代码前先读这一段。行号由脚本按当前文件回填；若文件被外部编辑过导致
+#  对不上，以 "# 模块：xxx" 注释和类名为准，直接 grep 定位。
+# ======================================================================
+#
+# 一、文件说明
+# ----------------------------------------------------------------------
+#  规模  约 16.5k 行 / 约 640 KB，单文件、零第三方依赖（只用标准库）
+#  用途  TVBox / OK影视 / FongMi 的 python 源，丢进壳的 python 目录即可
+#  入口  class Spider（文件末尾）：壳调用 init()，再用 homeContent() /
+#        categoryContent() / detailContent() / searchContent() /
+#        playerContent()，退出时 destroy()
+#  形态  单文件是硬约束：壳只加载一个 .py，所有源、协议、密码学实现都
+#        必须内联，不能拆包；所以下面说的"模块"是逻辑分区，不是独立文件
+#  能力  11 个一级源并行聚合：分类页跨源合并去重 + 卡片角标「· N源」；
+#        详情页跨源补线路（最多 3 个源 / 8 条线）；播放失败自动换线换源
+#
+# 二、分层结构（自上而下 6 层）
+# ----------------------------------------------------------------------
+#  L0 工具层      281  _note / text / as_list / page_of / norm_title / strict_match
+#                      cache_get / cache_put / http / http_text / http_json /
+#                      http_cached / b64url_encode ……
+#  L1 密码层           纯 Python 实现，环境里没有 pycryptodome 时自动接管：
+#                      AES-128/256-CBC、AES-256-GCM、RSA PKCS#1 v1.5、P-256 ECDH、
+#                      protobuf 裸编解码。jzn__ / sk4__ 前缀是两套内嵌客户端自带的
+#                      实现，加前缀只为避免重名，不代表它们各自是独立模块。
+#  L2 协议层     1462  各站私有协议的客户端：ytv5_*（影探 v5）、T3Client（咕噜 T3
+#                      私有协议）、jzv5_*（橘汁 v5，AppDrama）、ZJSource（找剧 REST）、
+#                      jzn__*（橘汁新网关）、sk4__*（四源4K 四引擎）
+#  L3 源适配层         把协议包成统一接口：search(keyword, page) / detail(vid) /
+#                      play(parser_id, play_id)；部分源额外提供 home() /
+#                      category(tid, page, extend) / home_vod()
+#  L4 聚合层     4573  YtAggSpider（yt/gg/jz/zj）、XifanAggSpider（xf/gg/cy/om）、
+#                      SK4KSpider（天堂/布布/华谊/苹果，只合并线路）
+#  L5 门面层    14595  Spider：11 个 tag 的注册表 + 首页/分类/搜索/详情/播放五条
+#                      主链路 + 通用分类（U|）+ 角标 + 跨源补线 + 播放回退
+#
+# 三、外层门面：11 个一级源
+# ----------------------------------------------------------------------
+#  tag 名称    门面类            性质              首页 搜索 详情 播放
+#  yt  影探    YtAggSpider       内层聚合（4 源）  有   有   有   有
+#  gg  咕噜    GuluSpider        T3 私有协议       有   有   有   有
+#  xj  小鸡    XiaojiSpider      自建 API + 签名   有   有   有   有
+#  xf  稀饭    XifanAggSpider    内层聚合（4 源）  有   有   有   有
+#  sz  小山    ShanZhaSpider     CMS + 账号        有   有   有   有
+#  ff  FoFo    FofoSpider        苹果 CMS 系       有   有   有   有
+#  fq  枫奇    FengqiSpider      自建 API          有   有   有   有
+#  zj  找剧    ZJSpider          REST + HMAC 签名  有   有   有   有
+#  jn  橘汁新  JZNewSpider       新网关（只挂线路） 无   有   有   有
+#  sk  四源4K  SK4KSpider        四引擎合并        无   有   有   有
+#  jx  剧下饭  JuxiafanSpider    自建 API          有   有   有   有
+#
+#  说明：jn / sk 是"只出线路"的补充源，不单独建站点、不进首页分类，
+#        但会参与详情页补线和外层搜索。
+#
+# 四、内层聚合：谁聚合了谁，以及为什么有些源进不了通用分类
+# ----------------------------------------------------------------------
+#  1) yt 影探聚合      行   4573   ORDER = ['yt', 'gg', 'jz', 'zj']
+#        yt  影探 v5（fkcms CMS + 内置解析链）—— 唯一能出首页/分类的内层源
+#        gg  咕噜 T3（T3Source → T3Client）
+#        jz  橘汁 v5（JzV5Source → jzv5_Client）
+#        zj  找剧（ZJSource）
+#        内层 gg / jz / zj 只有 search / detail / play，没有分类分页接口，
+#        所以"通用·电影/电视剧"这类目录页只能由 yt 供数据。影探挂掉时：
+#        聚合首页靠分类缓存兜底，搜索/详情靠片名备忘（_yt_recall）转其它源。
+#
+#  2) xf 稀饭聚合      行   6900   LINE_ORDER = ('xf', 'gg', 'cy', 'om')
+#        xf  稀饭（next.xifanacg.com API）
+#        gg  GiriGiri —— 内层里唯一带完整 homeContent / categoryContent 的，
+#            可被外层当作"能进通用分类"的补充源
+#        cy  次元城（只有线路）        om  OmoFun（只有线路）
+#
+#  3) sk 四源4K        行  13233   SRCS = ('天堂', '布布', '华谊', '苹果')
+#        sk4__AppEngine / sk4__BubuEngine 两套引擎内嵌，只合并出线路。
+#
+# 五、模块地图（关键符号 → 行号）
+# ----------------------------------------------------------------------
+#  工具与共享状态     281  _note / http / cache_* / norm_title
+#                          _SRC_IDX（角标源索引）/ _YT_TITLES / _JZ_HIT
+#  影探 v5 客户端    1462  ytv5_* / _YTResp / YtV5Source
+#  老影探 YT4K       2117  YT4K（回滚用，仅 YT_IMPL='old' 时走）
+#  T3 协议           2553  T3Client / T3Source（咕噜、橘汁共用协议层）
+#  找剧              2894  ZJSource
+#  橘汁 v5           3542  jzv5_* / JzV5Source
+#  影探聚合          4573  YtAggSpider
+#  稀饭 + 三内层     5145  XifanSpider / GirigiriSpider / CycaniSpider /
+#                          OmoFunSpider / XifanAggSpider
+#  小鸡              7251  XiaojiSpider（含签名材料、设备号池）
+#  FoFo              8115  FofoSpider
+#  小山              8686  ShanZhaSpider（CONFIG 内置账号）
+#  咕噜              9292  _GuluProtocol / GuluSpider
+#  诊断中心         10276  KishDiag（mode=diag 时接管门面）
+#  枫奇             11097  FengqiSpider / _FQBase
+#  橘汁新网关       11280  jzn__* / JZNewRaw / JZNewSpider
+#  四源4K           12129  sk4__* / SK4KRaw / SK4KSpider
+#  找剧适配         13476  ZJSpider
+#  剧下饭           14428  JuxiafanSpider
+#  门面             14595  Spider：init/_build → homeContent → categoryContent
+#                          → searchContent → detailContent → playerContent
+#
+# 六、可配置变量
+# ----------------------------------------------------------------------
+#  6.1 文件级常量（文件最上方）
+#      CODE_VERSION      版本号，自更新比对用
+#      UPDATE_URL        自更新清单地址（json）
+#      UPDATE_ENABLED    自更新总开关，默认 False（关）
+#      UPDATE_MAX_BYTES  自更新包大小上限 4 MB
+#      UPDATE_HOSTS      自更新允许的域名白名单
+#
+#  6.2 运行时配置：壳把 extend 传给 init()，dict 或 JSON 字符串都行
+#      {"prefetch":1}          首页预热通用页第一页（默认关，易被 WAF 拉黑）
+#      {"net_max":5}           并发上限 1~6，默认 3
+#      {"mode":"diag"}         诊断中心模式（"settings" 同义）
+#      {"update":1}            本次运行检查自更新（默认关）
+#      {"update_url":"..."}    覆盖自更新清单地址
+#      {"detail_budget":1.2}   下发给各子源的详情预算
+#      {"lines":["yt","jz"]}   影探聚合的线路源顺序，其余源后置
+#      {"max_lines":8}         影探聚合每个源最多取几条线
+#      {"zj_cookie":"..."}     找剧登录态 cookie，不传走游客会话
+#
+#  6.3 Spider（门面）常量
+#      【注册表】 ORDER / LABELS / SUB_LABELS / CARD_PRI（卡片来源优先级）
+#      【首页】  HOME_SOURCE='yt'（形参保留）、HOME_CHAIN（逐源探测顺序）、
+#                HOME_BUDGET=8.0s、HOME_TTL=90s、HOME_CLASS_MAX=12
+#      【分类】  CAT_TTL=60s、UF_TTL=900s（通用目录）、UF_BUDGET=6.5s、
+#                UF_PG_TTL=240s、UF_SRC=3（每页至少几个源）
+#      【通用类】 UCATS（6 个通用分类）、UKEYS（类型/地区/年份/排序）、
+#                UMAP（各源参数名映射）、UF_EXTRA（额外参与的源）、
+#                UF_GUESS（按分类名猜通用类）
+#      【角标】  UF_BADGE=True、UF_BADGE_SHOW=2（≥2 源才显示）、
+#                UF_BADGE_IN='remarks'（角标拼进备注字段）
+#      【搜索】  SEARCH_BUDGET=2.8s、SEARCH_TTL=600s、SEARCH_TTL_THIN=45s
+#      【详情】  DETAIL_BUDGET=5.5s、FILL_BUDGET=5.0s、FILL_FULL=8.0s、
+#                FILL_YT=8.0s、FILL_YT_CAP=6.5s、FILL_ENOUGH=8（补够即停）、
+#                FILL_SRC=3（最多几个源）、TOPUP_BUDGET=12.0s、TAIL_WAIT=0.5s
+#      【播放】  PLAY_HEAD=2.5s、PLAY_BUDGET=7.0s、PLAY_ALT_BUDGET=4.5s、
+#                PLAY_ALT_TRY=1.8s（单条换源的尝试上限）
+#      【线路】  REAL4K（判真 4K 的线路名集合）、BAD_LINES（黑名单线路）、
+#                LINE_FIRST（换源顺序前缀）、TOP3（云盘优先级）
+#      【清洗】  NAME_NOISE / NAME_CUT（片名噪音词，合并卡片前剥掉）
+#
+#  6.4 YtAggSpider（影探聚合，只影响 yt 这一个 tag）
+#      YT_IMPL='v5'        'v5' 走新影探；'old' 回滚老 YT4K（故障演练）
+#      ORDER               ['yt', 'gg', 'jz', 'zj']
+#      SEARCH_BUDGET=2.6s  必须小于外层 2.8s，否则聚合结果被整体丢弃
+#      DETAIL_BUDGET=6.0s  CACHE_TTL=300s、MAX_LINES_PER_SRC=8
+#      TITLE_TTL=3600s     id→片名备忘有效期（详情缺基准源时兜底）
+#
+#  6.5 各子源类常量（站点换域名 / 换 key 时只动这里）
+#      影探 v5 ytv5_HOST / ytv5_CMS_KEY / ytv5_KEY / ytv5_PARSE_API /
+#              ytv5_PARSE_ID_WEB / ytv5_PARSE_ID_4K / ytv5_PARSE_FALLBACK_* /
+#              ytv5_PARSE_ROUNDS / ytv5_PARSE_BACKOFF / ytv5_PAGE_LIMIT /
+#              ytv5_HOME_CACHE_TTL / ytv5_PLAY_CACHE_TTL / ytv5_DEC_PREFIX
+#      老影探  YT4K.HOST / CMS_KEY / PARSE_API / PAGE_LIMIT
+#      稀饭    XifanSpider.HOST / API / KEY / PAGE_SIZE / MAX_LINES / TAG
+#      咕噜    GuluSpider.HOST / _categories / _filter_genres /
+#              _filter_areas / _filter_sorts / _play_order
+#      FoFo    FofoSpider.HOST / TID_MAP / TYPE_MAP / AREA_MAP /
+#              YEARS / SORTS
+#      小山    ShanZhaSpider.CONFIG（base / username / password / device_id）
+#      四源4K  SK4KSpider.SRCS / SEARCH_WAIT / DETAIL_WAIT / PLAY_WAIT
+#      橘汁 v5 JzV5Source 内 SITE_FALLBACK / KN；搜索缓存 90s、详情 180s
+#      聚合壳  XifanAggSpider.LINE_ORDER / MAX_LINES_PER_SRC / detail_budget
+#
+#  6.6 常见改动的落点
+#      首页白屏 / 太慢   HOME_CHAIN、HOME_BUDGET、HOME_TTL
+#      分类页太慢 / 太少 CAT_TTL、UF_SRC、UF_BUDGET；PREFETCH_PAGES 保持 False
+#      详情线路不够      FILL_SRC、FILL_ENOUGH、FILL_FULL
+#      播放老失败        BAD_LINES、REAL4K、LINE_FIRST、PLAY_ALT_*
+#      搜索没结果        SEARCH_BUDGET；YtAggSpider.SEARCH_BUDGET 要同步加
+#      少打请求 / 防封   NET_MAX 调小、PREFETCH_* 关掉、各类 TTL 加大
+#      某个源彻底挂了    ORDER 里删掉该 tag（一处生效，全链路跳过）
+#
+# 七、五条主链路（运行时数据流）
+# ----------------------------------------------------------------------
+#  homeContent     _home_entry → _home_best（按 HOME_CHAIN 逐源探测，9s 总限）
+#                  → _uf_attach（插 6 个通用类 + 挂筛选）→ 原始结果缓存 90s
+#  categoryContent 'U|movie' 等 → _uf_wait/_uf_catalog → _uf_extend 翻译筛选
+#                  → 各源并发取页 → 跨源合并去重 → _apply_badge 算「N源」
+#                  普通 tag → 该源 category() → 同上合并 + 角标
+#  searchContent   全源并发（SEARCH_BUDGET）→ 按片名去重 → 缓存 600s
+#  detailContent   'tag:id' → 基准源取详情 → _fill_start 跨源补线（3 源/8 线）
+#                  → _line_rank 排序 → _pack 打包
+#  playerContent   线路名 + play_id → _tag_of 反查源 → 该源 play()
+#                  → 失败走 _play_alt（换线/换源，PLAY_ALT_BUDGET 内）
+#
+# 八、id 与缓存约定
+# ----------------------------------------------------------------------
+#  外层 vod_id 'k1' + b64(tag \x1f 原始id)；老格式 "tag:id" 仍兼容解析
+#  内层 vod_id "tag:原始id"，如 "yt:86269"、"jz:781119"；无前缀按 yt 处理
+#  通用分类    type_id = "U|movie" / "U|tv" / "U|variety" / "U|anime" /
+#              "U|short" / "U|doc"
+#  播放码      'k2' + b64(tag \x1f flag \x1f play_id \x1f 详情id \x1f 集名)，
+#              末两项用于取流失败时回查同片其它线路
+#  内层播放码  b64url(线路名 \x1f 原始集id)（影探/橘汁用），避免线路重名
+#  缓存键      按前缀区分：home:* / cat:* / search:* / uf:* / ytagg:* / jz:*
+#              统一走 cache_get / cache_put（进程内 + TTL）
+#
+# 九、改这个文件前必须知道的 6 条
+# ----------------------------------------------------------------------
+#  1) 首页主线程绝不能同步遍历十个源——白屏事故就是这么来的。新增源要么
+#     进 HOME_CHAIN 逐源探测，要么只实现 search / detail / play。
+#  2) 首页结果被 HOME_TTL(90s) 缓存。凡是要"首屏就生效"的东西（通用类、
+#     筛选），必须在读缓存时现挂，不能把成品连缓存一起冻结。
+#  3) _uf_catalog() 结束会把 self._uf 整个换成新 dict，任何等待循环都要
+#     每轮重读 self._uf；抱旧引用会一直等到超时（筛选消失的根因之一）。
+#  4) 影探 / 找剧开 WAF：短时间内重复打首页会被拉黑几分钟。所有"预热/
+#     预取"开关默认关闭，别随手打开。
+#  5) 角标按 _SRC_IDX（片名 → 已确认源集合）算，不是"当页回来几个源"：
+#     通用页长期只有小鸡时，按当页统计恒为 1 源，角标永远不显示。
+#  6) 影探换协议务必保留旧实现：YT_IMPL='v5' / 'old' 一键回滚，老 YT4K
+#     那段不要删，它是故障时的对照基准。
+# ======================================================================
 
 # ======================================================================
 # 模块：yt
