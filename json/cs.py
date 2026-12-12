@@ -4,7 +4,7 @@ try:
 except Exception:
     requests = None
 
-# ------------------------------------------------------------- 传输层兜底1
+# ------------------------------------------------------------- 传输层兜底2
 # 影视仓这类精简壳里经常没有 requests。源文件里 `requests.get(...)` 一调用
 # 就是 AttributeError，现象是"分类出来了、点进去什么都没有"，或者首页干脆空。
 # 下面补一个最小实现，只覆盖 get / post / Session / request 这几个口子；
@@ -18454,15 +18454,17 @@ spider = Spider
 
 
 # ======================================================================
-# 空模板：源自动挂首页 + 全源分类入口
+# 空模板：自动装配（UCATS 映射 / UMAP 筛选键 / 首页入口）
 # ======================================================================
-_TPL_CACHE = {}          # tag -> (时间, 分类列表)
+_TPL_CACHE = {}          # tag -> (时间, homeContent 原始结果)
 _TPL_TTL = 600
 _TPL_CAP = 3             # 每个源挂几个分类
-_TPL_BUDGET = 2.5        # 拉分类的总预算（秒）
+_TPL_BUDGET = 3.0        # 拉各源首页的总预算（秒）
+_TPL_WIRED = {'done': False, 'sig': ''}
 
 
-def _tpl_classes(sp):
+def _tpl_pull(sp):
+    """并发拉各源的 homeContent(True)，带缓存。返回 {tag: data}。"""
     import time as _t
     now = _t.time()
     tags = list(getattr(sp, 'ORDER', ()) or ())
@@ -18475,7 +18477,7 @@ def _tpl_classes(sp):
             try:
                 ob = sp._src(tag)
                 if ob is not None:
-                    box[tag] = (ob.homeContent(False) or {}).get('class') or []
+                    box[tag] = ob.homeContent(True) or {}
             except Exception:
                 return
 
@@ -18489,13 +18491,96 @@ def _tpl_classes(sp):
         for th in ths:
             th.join(max(0.0, deadline - _t.time()))
         for tag in pend:
-            if box.get(tag):
+            if isinstance(box.get(tag), dict):
                 _TPL_CACHE[tag] = (now, box[tag])
+    return dict((t, _TPL_CACHE[t][1]) for t in tags if _TPL_CACHE.get(t))
+
+
+# 比原版更宽的分类名猜测表：各站的叫法不统一（记录片/纪录片、国漫/番剧）
+_TPL_GUESS = (('doc', ('纪录', '记录', '专题', '纪实')),
+              ('short', ('短剧', '竖屏', '微短', '小剧场')),
+              ('anime', ('动漫', '动画', '番剧', '国漫', '日漫', '漫画', '二次元')),
+              ('variety', ('综艺', '真人秀', '脱口秀', '访谈')),
+              ('movie', ('电影', '片库', '影片', '剧场版', '剧场')),
+              ('tv', ('电视剧', '连续剧', '剧集', '剧')))
+
+def _tpl_which(cname):
+    """按分类名猜通用类（比原版 _uf_which 的词表宽，各站叫法不一样）。"""
+    name = text(cname)
+    if not name:
+        return ''
+    for key, words in _TPL_GUESS:
+        if any(w in name for w in words):
+            return key
+    return ''
+
+
+_TPL_KEYS = {'genre': ('class', '类型', 'genre', 'type', 'cate', 'cid', 't'),
+             'area': ('area', '地区', 'region'),
+             'year': ('year', '年份', 'y'),
+             'sort': ('by', 'sort', '排序', 'order')}
+
+
+def _tpl_wire(sp, data):
+    """把各源首页里报的分类名/筛选键，装配成通用分类映射和 UMAP。
+
+    模板把 UCATS 的映射清空了（那些是 Kishuto 自带源的 type_id，对别人的源
+    没有意义），所以这里按分类名字（电影/电视剧/综艺/动漫/短剧/纪录）现认一遍，
+    再把筛选键（class/area/year/by 之类）对到统一键上，通用页的筛选才不会失效。
+    """
+    order = list(getattr(sp, 'ORDER', ()) or ())
+    sig = '|'.join(order)
+    # 有源还没认出任何通用类映射（多半是首次拉首页时它超时了），就重跑一遍
+    missing = [t for t in order
+               if not any(t in mp for _k, _n, mp in sp.UCATS)]
+    if _TPL_WIRED['done'] and _TPL_WIRED['sig'] == sig and not missing:
+        return
+    tid = dict((k, dict(mp)) for k, _n, mp in sp.UCATS)
+    umap = dict(getattr(sp, 'UMAP', {}) or {})
+    for tag in order:
+        d = data.get(tag) or {}
+        for c in as_list(d.get('class')):
+            if not isinstance(c, dict):
+                continue
+            cid, cname = text(c.get('type_id')), text(c.get('type_name'))
+            if not cid or not cname:
+                continue
+            key = _tpl_which(cname)
+            if key and not tid.get(key, {}).get(tag):
+                tid.setdefault(key, {})[tag] = cid
+        keys = set()
+        for v in (d.get('filters') or {}).values():
+            for it in as_list(v):
+                if isinstance(it, dict):
+                    k = str(it.get('key') or '')
+                    if k:
+                        keys.add(k)
+        m = {}
+        for un, cands in _TPL_KEYS.items():
+            for c in cands:
+                if c in keys:
+                    m[un] = c
+                    break
+        if m:
+            umap[tag] = m
+    sp.UMAP = umap
+    sp.UCATS = tuple((k, n, tid.get(k, {})) for k, n, _mp in sp.UCATS)
+    sp.UF_EXTRA = tuple(order)      # 所有源的分类 id 都由服务端下发，全走动态识别
+    # 目录缓存里有旧的 tidmap，重建一次
+    try:
+        sp._uf = {'at': 0, 'opts': {}, 'tid': {}, 'building': False, 'b_at': 0}
+    except Exception:
+        pass
+    _TPL_WIRED['done'] = True
+    _TPL_WIRED['sig'] = sig
+
+
+def _tpl_classes(sp, data):
     out = []
-    for tag in tags:
-        got = _TPL_CACHE.get(tag)
+    for tag in list(getattr(sp, 'ORDER', ()) or ()):
+        d = data.get(tag) or {}
         label = (getattr(sp, 'LABELS', {}) or {}).get(tag) or tag
-        for c in ((got[1] if got else []) or [])[:_TPL_CAP]:
+        for c in as_list(d.get('class'))[:_TPL_CAP]:
             if not isinstance(c, dict):
                 continue
             tid = c.get('type_id')
@@ -18518,14 +18603,29 @@ def _tpl_home(self, filter=True):
             self.HOME_CHAIN = tuple(self.ORDER[:2])
     except Exception:
         pass
+    # 拉各源首页（为了自动接线）跟本模板自己的首页并行跑，别串起来等两遍
+    res = {}
+
+    def _bg():
+        try:
+            res['data'] = _tpl_pull(self)
+        except Exception:
+            res['data'] = {}
+
+    th = threading.Thread(target=_bg)
+    th.daemon = True
+    th.start()
     got = _TPL_ORIG_HOME(self, filter)
-    if not isinstance(got, dict):
-        got = {}
-    # 每个已合并的源都挂 3 个分类，否则新源只能被搜索命中、分类页看不见
+    th.join(1.5)
+    data = res.get('data') or {}
+    extra = []
     try:
-        extra = _tpl_classes(self)
+        _tpl_wire(self, data)
+        extra = _tpl_classes(self, data)
     except Exception:
         extra = []
+    if not isinstance(got, dict):
+        got = {}
     cl = list(got.get('class') or [])
     have = set(c.get('type_id') for c in cl if isinstance(c, dict))
     for c in extra:
@@ -18536,6 +18636,13 @@ def _tpl_home(self, filter=True):
         got['class'] = cl
     if not cl:
         got['class'] = [{'type_id': 'tpl|note', 'type_name': '模板·待合并源'}]
+    # 通用页的筛选表也要现挂：_uf_attach 已经跑过，这里补一次
+    try:
+        if not (got.get('filters') or {}):
+            got['filters'] = self._uf_attach({'class': [], 'filters': {},
+                                              'list': []}).get('filters') or {}
+    except Exception:
+        pass
     if not (got.get('list') or []):
         got['list'] = [{'vod_id': 'tpl|note',
                         'vod_name': '这是空模板，还没有任何源',
@@ -18551,6 +18658,11 @@ def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
                           'vod_pic': '',
                           'vod_remarks': '用 tvtool 合并源后再放进壳'}],
                 'page': 1, 'pagecount': 1, 'total': 1, 'limit': 20}
+    if str(tid or '').startswith('U|') and not _TPL_WIRED['done']:
+        try:
+            _tpl_wire(self, _tpl_pull(self))
+        except Exception:
+            pass
     return _TPL_ORIG_CAT(self, tid, pg, filter, extend)
 
 
