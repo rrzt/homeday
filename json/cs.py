@@ -4,7 +4,7 @@ try:
 except Exception:
     requests = None
 
-# ------------------------------------------------------------- 传输层兜底2
+# ------------------------------------------------------------- 传输层兜底3
 # 影视仓这类精简壳里经常没有 requests。源文件里 `requests.get(...)` 一调用
 # 就是 AttributeError，现象是"分类出来了、点进去什么都没有"，或者首页干脆空。
 # 下面补一个最小实现，只覆盖 get / post / Session / request 这几个口子；
@@ -15097,7 +15097,7 @@ def jxf_encrypt_block(block, w, nr=None):
 
 
 # ======================================================================
-# 模块：X1Spider（由 tvtool 合并，来源：橘汁视频）
+# 模块：Jz2Spider（由 tvtool 合并，来源：橘汁视频）
 # ======================================================================
 
 try:
@@ -15272,7 +15272,7 @@ def fld(m, fn):
     return val
 
 
-class X1Spider(_BaseSpider):
+class Jz2Spider(_BaseSpider):
     def __init__(self):
         # 以下为验证过的橘汁真实默认值, 即使 ext 不传也能全链路跑通
         self.host = 'http://juziappcc.hzhcbkj.cn'
@@ -15930,7 +15930,7 @@ class X1Spider(_BaseSpider):
 
 
 # ======================================================================
-# 模块：YiSpider（由 tvtool 合并，来源：yingtan）
+# 模块：Y2Spider（由 tvtool 合并，来源：yingtan）
 # ======================================================================
 
 try:
@@ -16510,7 +16510,7 @@ def text(value):
     return '' if value is None else str(value).strip()
 
 
-class YiSpider(_BaseSpider):
+class Y2Spider(_BaseSpider):
     def getName(self):
         return '🎬 影探4K'
 
@@ -16556,8 +16556,8 @@ class Spider(_BaseSpider):
     """
 
     NAME = 'Kishuto'
-    ORDER = ('yi', 'x1')          # 空模板：源由 tvtool 合并写入
-    LABELS = {'yi': 'yingtan', 'x1': '橘汁视频'}         # 空模板
+    ORDER = ('y2', 'jz2')          # 空模板：源由 tvtool 合并写入
+    LABELS = {'y2': 'yingtan', 'jz2': '橘汁视频'}         # 空模板
     # 稀饭聚合下发给子源的线路前缀，digest 时不要再套一层源名
     SUB_LABELS = ('稀饭', 'GiriGiri', '次元城', 'OmoFun')
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
@@ -16582,6 +16582,7 @@ class Spider(_BaseSpider):
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
     HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
+    HOME_SHOW = ('y2',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -16665,8 +16666,8 @@ class Spider(_BaseSpider):
 
     def _build(self, cfg):
         makers = (
-            ('yi', YiSpider),
-            ('x1', X1Spider),
+            ('y2', Y2Spider),
+            ('jz2', Jz2Spider),
         )     # 空模板：源由 tvtool 合并写入
         for tag, cls in makers:
             if tag in self._srcs:
@@ -17677,7 +17678,7 @@ class Spider(_BaseSpider):
         return box
 
     # 出卡时优先用哪个源的元数据（影探有海报且分类准）
-    CARD_PRI = {'yi': 9, 'x1': 9}       # 空模板
+    CARD_PRI = {'y2': 9, 'jz2': 9}       # 空模板
     SEARCH_TTL = 600        # 正常搜索结果缓存（分钟级）
     SEARCH_TTL_THIN = 45    # 只搜出一个源时只缓存 45 秒：不然一次「只有小鸡」会粘 10 分钟
 
@@ -18459,7 +18460,7 @@ spider = Spider
 _TPL_CACHE = {}          # tag -> (时间, homeContent 原始结果)
 _TPL_TTL = 600
 _TPL_CAP = 3             # 每个源挂几个分类
-_TPL_BUDGET = 3.0        # 拉各源首页的总预算（秒）
+_TPL_BUDGET = 6.0        # 拉各源首页的总预算（秒）
 _TPL_WIRED = {'done': False, 'sig': ''}
 
 
@@ -18577,7 +18578,9 @@ def _tpl_wire(sp, data):
 
 def _tpl_classes(sp, data):
     out = []
-    for tag in list(getattr(sp, 'ORDER', ()) or ()):
+    # 默认一个源都不上首页：源多了顶上一字排开会很难看，
+    # 需要哪个源的栏目，就把那个 tag 加进 HOME_SHOW。
+    for tag in list(getattr(sp, 'HOME_SHOW', ()) or ()):
         d = data.get(tag) or {}
         label = (getattr(sp, 'LABELS', {}) or {}).get(tag) or tag
         for c in as_list(d.get('class'))[:_TPL_CAP]:
@@ -18626,8 +18629,12 @@ def _tpl_home(self, filter=True):
         extra = []
     if not isinstance(got, dict):
         got = {}
-    cl = list(got.get('class') or [])
-    have = set(c.get('type_id') for c in cl if isinstance(c, dict))
+    # 只保留「通用·xx」，具体源的栏目由 HOME_SHOW 决定，
+    # 这样无论 _home_best 抽到哪个源、_home_all 摊了几个源，顶上都是可控的。
+    cl = [c for c in (got.get('class') or [])
+          if isinstance(c, dict)
+          and str(c.get('type_id') or '').startswith('U|')]
+    have = set(c.get('type_id') for c in cl)
     for c in extra:
         if c['type_id'] not in have:
             cl.append(c)
@@ -18636,6 +18643,21 @@ def _tpl_home(self, filter=True):
         got['class'] = cl
     if not cl:
         got['class'] = [{'type_id': 'tpl|note', 'type_name': '模板·待合并源'}]
+    # 具体源分类（yingtan|1 这种）的筛选表：外壳不认这些键，得我们一个个挂上，
+    # 否则只有「通用·xx」能筛，源自己的栏目点进去筛选框是空的。
+    try:
+        fl = got.get('filters')
+        if not isinstance(fl, dict):
+            fl = {}
+            got['filters'] = fl
+        for c in extra:
+            tag, _sep, tid = str(c['type_id']).partition('|')
+            sub = (data.get(tag) or {}).get('filters') or {}
+            v = sub.get(tid) if isinstance(sub, dict) else None
+            if isinstance(v, list) and v:
+                fl[str(c['type_id'])] = v
+    except Exception:
+        pass
     # 通用页的筛选表也要现挂：_uf_attach 已经跑过，这里补一次
     try:
         if not (got.get('filters') or {}):
