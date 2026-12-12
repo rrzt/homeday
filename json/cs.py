@@ -4,7 +4,7 @@ try:
 except Exception:
     requests = None
 
-# ------------------------------------------------------------- 传输层兜底
+# ------------------------------------------------------------- 传输层兜底1
 # 影视仓这类精简壳里经常没有 requests。源文件里 `requests.get(...)` 一调用
 # 就是 AttributeError，现象是"分类出来了、点进去什么都没有"，或者首页干脆空。
 # 下面补一个最小实现，只覆盖 get / post / Session / request 这几个口子；
@@ -15097,7 +15097,7 @@ def jxf_encrypt_block(block, w, nr=None):
 
 
 # ======================================================================
-# 模块：Jz2Spider（由 tvtool 合并，来源：橘汁视频）
+# 模块：X1Spider（由 tvtool 合并，来源：橘汁视频）
 # ======================================================================
 
 try:
@@ -15272,7 +15272,7 @@ def fld(m, fn):
     return val
 
 
-class Jz2Spider(_BaseSpider):
+class X1Spider(_BaseSpider):
     def __init__(self):
         # 以下为验证过的橘汁真实默认值, 即使 ext 不传也能全链路跑通
         self.host = 'http://juziappcc.hzhcbkj.cn'
@@ -15930,7 +15930,7 @@ class Jz2Spider(_BaseSpider):
 
 
 # ======================================================================
-# 模块：Y2Spider（由 tvtool 合并，来源：yingtan）
+# 模块：YiSpider（由 tvtool 合并，来源：yingtan）
 # ======================================================================
 
 try:
@@ -16510,7 +16510,7 @@ def text(value):
     return '' if value is None else str(value).strip()
 
 
-class Y2Spider(_BaseSpider):
+class YiSpider(_BaseSpider):
     def getName(self):
         return '🎬 影探4K'
 
@@ -16556,12 +16556,8 @@ class Spider(_BaseSpider):
     """
 
     NAME = 'Kishuto'
-    ORDER = ('yt', 'sz', 'xj', 'jx', 'jn', 'sk', 'gg', 'fq', 'ff', 'xf', 'zj', 'y2', 'jz2')
-    LABELS = {'gg': '咕噜', 'yt': '影探', 'xf': '稀饭', 'xj': '小鸡',
-              'ff': 'FoFo', 'sz': '小山', 'fq': '枫奇', 'zj': '找剧',
-              'jz2': '橘汁视频',
-              'y2': 'yingtan',
-              'jn': '橘汁新', 'sk': '四源4K', 'jx': '剧下饭'}
+    ORDER = ('yi', 'x1')          # 空模板：源由 tvtool 合并写入
+    LABELS = {'yi': 'yingtan', 'x1': '橘汁视频'}         # 空模板
     # 稀饭聚合下发给子源的线路前缀，digest 时不要再套一层源名
     SUB_LABELS = ('稀饭', 'GiriGiri', '次元城', 'OmoFun')
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
@@ -16585,7 +16581,7 @@ class Spider(_BaseSpider):
     CACHE_TTL = 300
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
-    HOME_CHAIN = ('yt', 'gg', 'xj', 'xf', 'ff', 'sz', 'fq')
+    HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -16668,15 +16664,10 @@ class Spider(_BaseSpider):
             _note('swallow', 'Spider._maybe_update', _e)
 
     def _build(self, cfg):
-        makers = (('gg', GuluSpider), ('yt', YtAggSpider),
-                  ('xf', XifanAggSpider),
-                  ('xj', XiaojiSpider),
-                  ('ff', FofoSpider),
-                  ('sz', ShanZhaSpider), ('fq', FengqiSpider), ('zj', ZJSpider),
-                  ('jn', JZNewSpider), ('sk', SK4KSpider),
-            ('y2', Y2Spider),
-            ('jz2', Jz2Spider),
-                  ('jx', JuxiafanSpider))
+        makers = (
+            ('yi', YiSpider),
+            ('x1', X1Spider),
+        )     # 空模板：源由 tvtool 合并写入
         for tag, cls in makers:
             if tag in self._srcs:
                 continue
@@ -16943,7 +16934,7 @@ class Spider(_BaseSpider):
                     'type_name': '%s·%s' % (self.LABELS[tag],
                                             c.get('type_name') or tid)})
         if not classes:
-            classes = [{'type_id': 'yt|电影', 'type_name': '影探·电影'}]
+            classes = []      # 空模板：不再伪造 yt 分类，交给末尾兜底
         return {'class': classes, 'filters': {}}
 
     def homeVideoContent(self):
@@ -16978,17 +16969,12 @@ class Spider(_BaseSpider):
     # 各源的分类 id 完全不一样（电影=1/c_movie/22016…），用户想「点电影就看所有
     # 源的电影」。这里给每个源建一张 通用类 -> 本源 type_id 的映射，首页顶部挂
     # 通用类，点进去并发打所有支持该类的源，再按片名+年份去重合并。
-    UCATS = (('movie', '电影', {'sz': '1', 'xj': 'c_movie', 'gg': '1',
-                                'fq': '1', 'ff': 'dianying'}),
-             ('tv', '电视剧', {'sz': '2', 'xj': 'c_tv', 'gg': '2',
-                               'fq': '2', 'ff': 'dianshiju'}),
-             ('variety', '综艺', {'sz': '3', 'xj': 'c_show', 'gg': '3',
-                                  'fq': '3', 'ff': 'zongyi'}),
-             ('anime', '动漫', {'sz': '4', 'xj': 'c_anime', 'gg': '4',
-                                'fq': '4', 'ff': 'dongman',
-                                'xf': '1'}),
-             ('short', '短剧', {'sz': '20', 'gg': '5', 'fq': '5'}),
-             ('doc', '纪录片', {'sz': '23'}))
+    UCATS = (('movie', '电影', {}),
+             ('tv', '电视剧', {}),
+             ('variety', '综艺', {}),
+             ('anime', '动漫', {}),
+             ('short', '短剧', {}),
+             ('doc', '纪录片', {}))
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
     UKEYS = (('类型', 'genre'), ('地区', 'area'), ('年份', 'year'), ('排序', 'sort'))
     UMAP = {'yt': {'genre': 'class', 'area': 'area', 'year': 'year', 'sort': 'by'},
@@ -17691,10 +17677,7 @@ class Spider(_BaseSpider):
         return box
 
     # 出卡时优先用哪个源的元数据（影探有海报且分类准）
-    CARD_PRI = {'yt': 0, 'gg': 1, 'sz': 2, 'xf': 3, 'xj': 4, 'ff': 5,
-    'jz2': 9,
-    'y2': 9,
-                'fq': 6, 'zj': 7, 'jn': 8, 'sk': 9}
+    CARD_PRI = {'yi': 9, 'x1': 9}       # 空模板
     SEARCH_TTL = 600        # 正常搜索结果缓存（分钟级）
     SEARCH_TTL_THIN = 45    # 只搜出一个源时只缓存 45 秒：不然一次「只有小鸡」会粘 10 分钟
 
@@ -18471,17 +18454,20 @@ spider = Spider
 
 
 # ======================================================================
-# 附加：把 y2 / jz2 两个新源的分类挂到首页（并发 + 超时 + 分组缓存）
+# 空模板：源自动挂首页 + 全源分类入口
 # ======================================================================
-_Y2JZ2_HOME = {}          # tag -> (时间, 分类列表)
-_Y2JZ2_TTL = 600
+_TPL_CACHE = {}          # tag -> (时间, 分类列表)
+_TPL_TTL = 600
+_TPL_CAP = 3             # 每个源挂几个分类
+_TPL_BUDGET = 2.5        # 拉分类的总预算（秒）
 
 
-def _y2jz2_home_classes(sp, budget=2.0):
+def _tpl_classes(sp):
     import time as _t
     now = _t.time()
-    pend = [t for t in ('y2', 'jz2')
-            if not (_Y2JZ2_HOME.get(t) and now - _Y2JZ2_HOME[t][0] < _Y2JZ2_TTL)]
+    tags = list(getattr(sp, 'ORDER', ()) or ())
+    pend = [t for t in tags
+            if not (_TPL_CACHE.get(t) and now - _TPL_CACHE[t][0] < _TPL_TTL)]
     if pend:
         box = {}
 
@@ -18499,48 +18485,74 @@ def _y2jz2_home_classes(sp, budget=2.0):
             th.daemon = True
             th.start()
             ths.append(th)
-        deadline = _t.time() + budget
+        deadline = _t.time() + _TPL_BUDGET
         for th in ths:
             th.join(max(0.0, deadline - _t.time()))
         for tag in pend:
             if box.get(tag):
-                _Y2JZ2_HOME[tag] = (now, box[tag])
+                _TPL_CACHE[tag] = (now, box[tag])
     out = []
-    for tag, prefix, cap in (('y2', '影探新版', 3), ('jz2', '橘汁新版', 3)):
-        got = _Y2JZ2_HOME.get(tag)
-        for c in ((got[1] if got else []) or [])[:cap]:
+    for tag in tags:
+        got = _TPL_CACHE.get(tag)
+        label = (getattr(sp, 'LABELS', {}) or {}).get(tag) or tag
+        for c in ((got[1] if got else []) or [])[:_TPL_CAP]:
             if not isinstance(c, dict):
                 continue
             tid = c.get('type_id')
-            if not tid:
+            if tid in (None, ''):
                 continue
             out.append({'type_id': '%s|%s' % (tag, tid),
-                        'type_name': '%s·%s' % (prefix, c.get('type_name') or tid)})
+                        'type_name': '%s·%s' % (label, c.get('type_name') or tid)})
     return out
 
 
-_Y2JZ2_ORIG_HOME = Spider.homeContent
+_TPL_ORIG_HOME = Spider.homeContent
+_TPL_ORIG_CAT = Spider.categoryContent
 
 
-def _y2jz2_homeContent(self, filter=True):
-    got = _Y2JZ2_ORIG_HOME(self, filter)
+def _tpl_home(self, filter=True):
+    # HOME_CHAIN 没填就自动用 ORDER 的前两个：首页走"逐源探测"，
+    # 分类数量才会被 HOME_CLASS_MAX 限住，而不是把每个源的全部目录摊开。
+    try:
+        if not self.HOME_CHAIN and self.ORDER:
+            self.HOME_CHAIN = tuple(self.ORDER[:2])
+    except Exception:
+        pass
+    got = _TPL_ORIG_HOME(self, filter)
     if not isinstance(got, dict):
         got = {}
+    # 每个已合并的源都挂 3 个分类，否则新源只能被搜索命中、分类页看不见
     try:
-        extra = _y2jz2_home_classes(self)
+        extra = _tpl_classes(self)
     except Exception:
         extra = []
-    if extra:
-        cl = list(got.get('class') or [])
-        have = set(c.get('type_id') for c in cl if isinstance(c, dict))
-        for c in extra:
-            if c['type_id'] not in have:
-                cl.append(c)
+    cl = list(got.get('class') or [])
+    have = set(c.get('type_id') for c in cl if isinstance(c, dict))
+    for c in extra:
+        if c['type_id'] not in have:
+            cl.append(c)
+            have.add(c['type_id'])
+    if cl:
         got['class'] = cl
-    elif not (got.get('class') or []):
-        got['class'] = [{'type_id': 'y2|1', 'type_name': '影探新版·最新电影'},
-                        {'type_id': 'jz2|21', 'type_name': '橘汁新版·剧集'}]
+    if not cl:
+        got['class'] = [{'type_id': 'tpl|note', 'type_name': '模板·待合并源'}]
+    if not (got.get('list') or []):
+        got['list'] = [{'vod_id': 'tpl|note',
+                        'vod_name': '这是空模板，还没有任何源',
+                        'vod_pic': '',
+                        'vod_remarks': '用 tvtool 合并源后再放进壳'}]
     return got
 
 
-Spider.homeContent = _y2jz2_homeContent
+def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
+    if str(tid or '').startswith('tpl|'):
+        return {'list': [{'vod_id': 'tpl|note',
+                          'vod_name': '这是空模板，还没有任何源',
+                          'vod_pic': '',
+                          'vod_remarks': '用 tvtool 合并源后再放进壳'}],
+                'page': 1, 'pagecount': 1, 'total': 1, 'limit': 20}
+    return _TPL_ORIG_CAT(self, tid, pg, filter, extend)
+
+
+Spider.homeContent = _tpl_home
+Spider.categoryContent = _tpl_cat
