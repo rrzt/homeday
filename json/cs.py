@@ -4,7 +4,7 @@ try:
 except Exception:
     requests = None
 
-# ------------------------------------------------------------- 传输层兜底3
+# ------------------------------------------------------------- 传输层兜底5
 # 影视仓这类精简壳里经常没有 requests。源文件里 `requests.get(...)` 一调用
 # 就是 AttributeError，现象是"分类出来了、点进去什么都没有"，或者首页干脆空。
 # 下面补一个最小实现，只覆盖 get / post / Session / request 这几个口子；
@@ -15097,7 +15097,7 @@ def jxf_encrypt_block(block, w, nr=None):
 
 
 # ======================================================================
-# 模块：Jz2Spider（由 tvtool 合并，来源：橘汁视频）
+# 模块：X1Spider（由 tvtool 合并，来源：橘汁视频）
 # ======================================================================
 
 try:
@@ -15272,7 +15272,7 @@ def fld(m, fn):
     return val
 
 
-class Jz2Spider(_BaseSpider):
+class X1Spider(_BaseSpider):
     def __init__(self):
         # 以下为验证过的橘汁真实默认值, 即使 ext 不传也能全链路跑通
         self.host = 'http://juziappcc.hzhcbkj.cn'
@@ -15930,7 +15930,7 @@ class Jz2Spider(_BaseSpider):
 
 
 # ======================================================================
-# 模块：Y2Spider（由 tvtool 合并，来源：yingtan）
+# 模块：YiSpider（由 tvtool 合并，来源：yingtan）
 # ======================================================================
 
 try:
@@ -16510,7 +16510,7 @@ def text(value):
     return '' if value is None else str(value).strip()
 
 
-class Y2Spider(_BaseSpider):
+class YiSpider(_BaseSpider):
     def getName(self):
         return '🎬 影探4K'
 
@@ -16556,8 +16556,8 @@ class Spider(_BaseSpider):
     """
 
     NAME = 'Kishuto'
-    ORDER = ('y2', 'jz2')          # 空模板：源由 tvtool 合并写入
-    LABELS = {'y2': 'yingtan', 'jz2': '橘汁视频'}         # 空模板
+    ORDER = ('yi', 'x1')          # 空模板：源由 tvtool 合并写入
+    LABELS = {'yi': 'yingtan', 'x1': '橘汁视频'}         # 空模板
     # 稀饭聚合下发给子源的线路前缀，digest 时不要再套一层源名
     SUB_LABELS = ('稀饭', 'GiriGiri', '次元城', 'OmoFun')
     DETAIL_BUDGET = 5.5    # 兼容旧配置，_fill 已改成下面的三段式
@@ -16582,7 +16582,7 @@ class Spider(_BaseSpider):
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
     HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
-    HOME_SHOW = ('y2',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
+    HOME_SHOW = ('yi',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -16666,8 +16666,8 @@ class Spider(_BaseSpider):
 
     def _build(self, cfg):
         makers = (
-            ('y2', Y2Spider),
-            ('jz2', Jz2Spider),
+            ('yi', YiSpider),
+            ('x1', X1Spider),
         )     # 空模板：源由 tvtool 合并写入
         for tag, cls in makers:
             if tag in self._srcs:
@@ -17678,7 +17678,7 @@ class Spider(_BaseSpider):
         return box
 
     # 出卡时优先用哪个源的元数据（影探有海报且分类准）
-    CARD_PRI = {'y2': 9, 'jz2': 9}       # 空模板
+    CARD_PRI = {'yi': 9, 'x1': 9}       # 空模板
     SEARCH_TTL = 600        # 正常搜索结果缓存（分钟级）
     SEARCH_TTL_THIN = 45    # 只搜出一个源时只缓存 45 秒：不然一次「只有小鸡」会粘 10 分钟
 
