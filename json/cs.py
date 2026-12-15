@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-15 15:17】由 D 档向导生成于 2026-12-15 15:17
+# 【已验证 · s8 五项全通 100 分 2026-12-15 15:17】由 D 档向导生成于 2026-12-15 15:171
 # 站点：https://www.fofo33.com
 # -*- coding: utf-8 -*-
 # 接口形态：静态 HTML 列表页（html_ssr）
@@ -21,7 +21,7 @@ REFERER = 'https://www.fofo33.com/'
 COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 10
-NAME = '向导源'
+NAME = 'fofo33_v2'
 
 # {tid} 分类 id，{pg} 页码，{id} 详情 id，{key} 关键词
 PATH_LIST = '/{tid}/0-0-0-0?page={pg}'
@@ -52,7 +52,11 @@ CLASSES = [
 
 
 def _headers():
-    h = {'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml'}
+    h = {'User-Agent': UA,
+         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+         # 明说不压缩：壳里的 urllib 不会自动解 gzip，万一服务端硬压就是乱码
+         'Accept-Encoding': 'identity'}
     if REFERER:
         h['Referer'] = REFERER
     return h
@@ -84,6 +88,30 @@ def _post(url, data, timeout=None, _retry=2):
     return ''
 
 
+_OPENER = []
+_LAST = []          # 最近一次请求的失败原因，给自诊断用
+
+
+def _opener():
+    """带 cookie 罐的 opener：站点常在首页下发反爬 cookie，
+    不带着它去请求列表页就会拿到空页面。壳里也没有 CA，这里一并关掉校验。"""
+    if _OPENER:
+        return _OPENER[0]
+    try:
+        import http.cookiejar as _cj
+        try:
+            import ssl
+            _ctx = ssl._create_unverified_context()
+        except Exception:
+            _ctx = None
+        _OPENER.append(urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(_cj.CookieJar()),
+            urllib.request.HTTPSHandler(context=_ctx)))
+    except Exception:
+        _OPENER.append(None)
+    return _OPENER[0]
+
+
 def _raw(url, timeout=None, _retry=2):
     """取页面。这类站的连接常被掐（TLS EOF / 直接 reset），失败重试一次
     再判"取不到"，否则偶发的第二页空白会被当成"没这页"。"""
@@ -110,15 +138,26 @@ def _raw_once(url, timeout=None):
     try:
         # 手机壳里通常没有 CA 证书，默认上下文会 CERTIFICATE_VERIFY_FAILED，
         # 于是所有请求都返回空 —— 电脑上探针全通、影视仓里一片空白就是这个
+        req = urllib.request.Request(url, headers=_headers())
+        op = _opener()
+        if op is not None:
+            r = op.open(req, timeout=to)
+            try:
+                return r.read().decode('utf-8', 'ignore')
+            finally:
+                try:
+                    r.close()
+                except Exception:
+                    pass
         import ssl
         try:
             _ctx = ssl._create_unverified_context()
         except Exception:
             _ctx = None
-        req = urllib.request.Request(url, headers=_headers())
         with urllib.request.urlopen(req, timeout=to, context=_ctx) as r:
             return r.read().decode('utf-8', 'ignore')
-    except Exception:
+    except Exception as e:
+        _LAST.append('%s: %s' % (type(e).__name__, str(e)[:90]))
         return ''
 
 
@@ -132,6 +171,14 @@ def _host():
         if _raw(h, timeout=6):
             _CUR.append(h)
             return h
+    # HTTPS 走不通时试一次明文：老 Android 的根证书链经常过期，
+    # TLS 握手直接失败，换 http 有时反而能过
+    for h in HOSTS:
+        if h.startswith('https://'):
+            h2 = 'http://' + h[len('https://'):]
+            if _raw(h2, timeout=6):
+                _CUR.append(h2)
+                return h2
     _CUR.append(HOSTS[0] if HOSTS else '')
     return _CUR[0]
 
@@ -235,9 +282,53 @@ def _ld_items(html):
     return out
 
 
+def _loose_items(html):
+    """宽松兜底：只要卡片里有个形如 /dianying/12345 的链接就当一条。
+    正式正则对 DOM 结构很挑（必须 a>img 相邻），壳里拿到的页面只要多一层
+    span/div 就一条都匹配不上 —— 表现为"栏目里没有任何影片"。"""
+    out, seen = [], set()
+    for m in re.finditer(r'<a\b[^>]*?href="(/(?:dianying|dianshiju|zongyi|dongman)'
+                         r'/\d{3,12})"[^>]*>(.{0,800}?)</a>', html or '', re.S):
+        href, inner = m.group(1), m.group(2)
+        vid = href.strip().lstrip('/').split('?')[0]
+        if not vid or vid in seen:
+            continue
+        pic = ''
+        mi = re.search(r'<img\b[^>]*?(?:data-original|data-src|src)="([^"]+)"', inner)
+        if mi:
+            pic = mi.group(1)
+        title = ''
+        mt = re.search(r'(?:alt|title)="([^"]{1,80})"', inner)
+        if mt:
+            title = mt.group(1)
+        if not title:
+            title = _clean(inner)[:40]
+        title = _clean(title)
+        if not title:
+            continue
+        seen.add(vid)
+        out.append({'vod_id': vid, 'vod_name': title,
+                    'vod_pic': _abs(pic) if pic else '', 'vod_remarks': ''})
+    return out
+
+
 def _items(html, base_page):
     if ITEM_SRC == 'ldjson':
         return _ld_items(html)
+    out = _items_strict(html)
+    if out:
+        return out
+    # 主正则一条都没匹配到：换宽松正则，再不行读 JSON-LD
+    out = _loose_items(html)
+    if out:
+        return out
+    try:
+        return _ld_items(html)
+    except Exception:
+        return []
+
+
+def _items_strict(html):
     out, seen = [], set()
     for m in RE_ITEM.finditer(html or ''):
         groups = [g for g in m.groups() if g is not None]
@@ -272,6 +363,42 @@ def _items(html, base_page):
     return out
 
 
+_TID_SET = [c for c, _ in CLASSES]
+
+
+def _norm_tid(tid):
+    """壳传过来的分类 id 不一定老实：可能是数字下标、空串、或带引号。
+    对不上就退成第一个分类 —— 总比直接拼出 404 的 URL、页面空白好。"""
+    t = str(tid or '').strip().strip('"\'')
+    if t in _TID_SET:
+        return t
+    for i, c in enumerate(_TID_SET):
+        if t == str(i + 1) or t == str(i):
+            return c
+    return _TID_SET[0] if _TID_SET else t
+
+
+def _diag_page(html, pg, tid):
+    """列表空的时候不返回空列表，而是回一条"诊断影片"，让人在电视上
+    直接看见原因（网络失败 / 取到多少字节 / 服务端回的是什么）。"""
+    if not html:
+        why = _LAST[-1] if _LAST else '请求返回空'
+        short = '网络失败'
+        more = '取不到页面：%s' % why
+    elif len(html) < 2000:
+        short = '页面异常%dB' % len(html)
+        more = '只拿到 %d 字节：%s' % (len(html), _clean(html)[:120])
+    else:
+        short = '解析0条'
+        more = ('页面 %d 字节，但一条卡片都没匹配上。分类=%s；片段：%s'
+                % (len(html), tid, _clean(html)[:120]))
+    return {'page': pg, 'pagecount': 1, 'limit': 1, 'total': 1,
+            'list': [{'vod_id': '__diag__',
+                      'vod_name': '[诊断] ' + short,
+                      'vod_pic': '',
+                      'vod_remarks': more[:60]}]}
+
+
 class Spider(object):
     def __init__(self):
         self.extend = ''
@@ -292,12 +419,13 @@ class Spider(object):
         # 看着像"接口加载不出来"。
         try:
             _tid = CLASSES[0][0] if CLASSES else ''
-            items = _items(_raw(_url(PATH_LIST, tid=_tid, pg=PGBASE,
-                                     pg0=PGBASE)), PGBASE)
-            if items:
-                out['list'] = items[:30]
-        except Exception:
-            pass
+            html = _raw(_url(PATH_LIST, tid=_tid, pg=PGBASE, pg0=PGBASE))
+            items = _items(html, PGBASE)
+            out['list'] = items[:30] if items else _diag_page(html, PGBASE, _tid)['list']
+        except Exception as e:
+            out['list'] = [{'vod_id': '__diag__',
+                            'vod_name': '[诊断] 首页异常',
+                            'vod_pic': '', 'vod_remarks': str(e)[:60]}]
         return out
 
     def homeVideoContent(self):
@@ -312,8 +440,15 @@ class Spider(object):
             pg = int(pg or 1)
         except Exception:
             pg = 1
+        if pg < 1:
+            pg = 1
+        tid = _norm_tid(tid)
         html = _raw(_url(PATH_LIST, tid=tid, pg=pg, pg0=pg - 1 + PGBASE))
         items = _items(html, pg)
+        if not items and pg == 1:
+            # 第 1 页就空，基本不是"没这页"，是网络或解析出了问题：
+            # 直接回一条诊断条目，别让人对着空白页面猜
+            return _diag_page(html, pg, tid)
         # 页数按页面自己的 ?page= 链接量出来，量不到再按满页外推。
         # 写死 999 的话影视仓会一直往下翻，翻到空页还在翻
         pc = pg
@@ -350,6 +485,16 @@ class Spider(object):
 
     def detailContent(self, ids):
         vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
+        if str(vid) == '__diag__':
+            return {'list': [{
+                'vod_id': '__diag__',
+                'vod_name': '接口诊断',
+                'vod_pic': '',
+                'vod_content': ('最近一次请求失败原因：\n%s\n\n'
+                                '如果这里显示"网络失败"，是手机到站点的连接没通'
+                                '（DNS/TLS/被墙）；\n若显示"解析0条"，说明页面拿到了'
+                                '但结构变了，需要改正则。'
+                                % ('\n'.join(_LAST[-3:]) or '无记录'))}]}
         html = _raw(_url(PATH_DETAIL, id=vid))
         # 这类站对详情页会偶发 reset、或直接回一张 404 页：认出来再取一次
         if not html or not re.search(r'decryptDict|og:title|<h1', html):
