@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-15 22:20】由 D 档向导生成于 2026-12-15 22:19
+# 【已验证 · s8 五项全通 100 分 2026-12-15 22:38】由 D 档向导生成于 2026-12-15 22:38
 # 站点：https://www.fofo33.com
 # [自动] 签名实测命中：；已填升级 SIGN_* 0/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 - / header / 密钥 …
 #   播放 直链
 # 向导源 · HTML 解析源
-# 由 tvtool 生成于 2026-12-15 22:19   站点：https://www.fofo33.com
+# 由 tvtool 生成于 2026-12-15 22:38   站点：https://www.fofo33.com
 #
 # 这类站没有公开 JSON 接口，靠正则从 HTML 里抠。
 # 站点改版后最先坏的就是下面的 RE_ITEM，其余不用动。
@@ -390,10 +390,21 @@ def _parse_filters(html, tid):
     return out
 
 
+_FILT_TS = {}       # 空结果的时间戳：解析失败不许锁 6 小时
+
+
 def _filters_of(tid, html='', to=None):
-    """拿某个分类的筛选项，带缓存；取不到就给空（不拖累首页）"""
-    if tid in _FILT:
-        return _FILT[tid]
+    """拿某个分类的筛选项，带缓存；取不到就给空（不拖累首页）
+
+    解析成功按进程缓存（面板几乎不变）；失败/为空只冷却 60 秒再重试。
+    原来失败也按 6 小时有效期记，第一把网络抖一下就这个分类永久没筛选条。
+    """
+    got = _FILT.get(tid)
+    if got:
+        return got
+    if tid in _FILT and (time.time() - _FILT_TS.get(tid, 0)) < 60:
+        return got or []
+    _FILT_TS[tid] = time.time()
     try:
         if not html:
             html = _raw(_url(PATH_LIST, tid=tid, pg=PGBASE, pg0=PGBASE),
@@ -434,7 +445,13 @@ def _all_filters(first='', html0=''):
 
 
 def _apply_slots(path, extend):
-    """把 extend 里选中的条件填回四段式地址（/tid/分类-地区-年代-排序?page=N）"""
+    """把 extend 里选中的条件填回四段式地址（/tid/分类-地区-年代-排序?page=N）
+
+    key 本身就是槽位号（_parse_filters 按"第几段数字在变"生成 f0/f1/f2/f3），
+    所以 _SLOTS 还没填上时，直接按 fN -> 第 N 段兜底。这一条是筛选生效的关键：
+    壳可能先调 categoryContent（"最近观看"/直达分类页）而还没取过筛选面板，
+    那时 _SLOTS 是空的，extend 被整条丢掉，表现就是"筛选点了没反应"。
+    """
     if not extend:
         return path
     m = re.search(r'(\d+)-(\d+)-(\d+)-(\d+)', path)
@@ -443,7 +460,11 @@ def _apply_slots(path, extend):
     slots = list(m.groups())
     for k, v in extend.items():
         c = _SLOTS.get(k)
-        if c is None or str(v) in ('', 'None'):
+        if c is None:
+            _k = str(k)
+            if _k[:1] in ('f', 'F') and _k[1:].isdigit():
+                c = int(_k[1:])
+        if c is None or not (0 <= c < 4) or str(v) in ('', 'None'):
             continue
         slots[c] = str(v)
     return path[:m.start()] + '-'.join(slots) + path[m.end():]
@@ -686,7 +707,10 @@ class Spider(object):
                 out['list'] = _items0[:30]
         except Exception:
             pass
-        if filter:
+        # 筛选面板：壳不一定用 filter=True 调 homeContent（有的只调 homeContent()），
+        # 只在 filter 时给的话，界面里连筛选条都不出现。首次解析完就落缓存，
+        # 之后每次只是把内存里那份 dict 再拼一遍，几乎不耗时。
+        if filter or not any(_FILT.values()):
             # 筛选面板从分类页现场解析，第一个分类复用上面这份 html
             try:
                 out['filters'] = _all_filters(_tid, html0)
