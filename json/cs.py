@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-15 20:01】由 D 档向导生成于 2026-12-15 20:00
+# 【已验证 · s8 五项全通 100 分 2026-12-15 22:20】由 D 档向导生成于 2026-12-15 22:19
 # 站点：https://www.fofo33.com
 # [自动] 签名实测命中：；已填升级 SIGN_* 0/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 - / header / 密钥 …
 #   播放 直链
 # 向导源 · HTML 解析源
-# 由 tvtool 生成于 2026-12-15 20:00   站点：https://www.fofo33.com
+# 由 tvtool 生成于 2026-12-15 22:19   站点：https://www.fofo33.com
 #
 # 这类站没有公开 JSON 接口，靠正则从 HTML 里抠。
 # 站点改版后最先坏的就是下面的 RE_ITEM，其余不用动。
@@ -81,6 +81,22 @@ CLASSES = [
     ('zongyi', '综艺'),
     ('dongman', '动漫'),
 ]
+
+
+PARSE_API = ''    # 外挂解析站：http://解析站/api/index?appid=10001&videoUrl=
+
+
+def _parse_wrap(u):
+    # 最终地址若是网页、或站点自定义协议（lvdou+xxx 这种壳不认的），
+    # 就交给第三方解析服务；PARSE_API 留空则完全保持原行为。
+    if not PARSE_API or not u:
+        return None
+    s = str(u)
+    if re.search(r'\.(m3u8|mp4|flv)(\?|$)', s, re.I):
+        return None
+    return {'parse': 1, 'jx': 1,
+            'url': PARSE_API + urllib.parse.quote(s, ''),
+            'header': _headers()}
 
 
 def _headers(ref=None):
@@ -811,6 +827,9 @@ class Spider(object):
         sid, path = (u.split('@', 1) + [''])[:2] if '@' in u else (u, '')
         det = _url(PATH_DETAIL, id=path) if path else _host() + '/'
         if sid == 'web':
+            _pw = _parse_wrap(det)
+            if _pw:
+                return _pw
             return {'parse': 1, 'jx': 1, 'url': det, 'header': _headers(det)}
         if PLAY_KIND == 'source_post' and sid and not sid.startswith('http'):
             t = _post(_url(SRC_PATH), {'id': sid}).strip().strip('"')
@@ -822,6 +841,9 @@ class Spider(object):
         if sid.startswith('http') and re.search(r'\.(m3u8|mp4|flv)(\?|$)', sid, re.I):
             return {'parse': 0, 'url': sid, 'header': _headers()}
         # 换票失败别回空：交壳解析详情页，比转圈强
+        _pw = _parse_wrap(det)
+        if _pw:
+            return _pw
         return {'parse': 1, 'jx': 1, 'url': det, 'header': _headers(det)}
 
 
