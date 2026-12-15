@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-15 15:17】由 D 档向导生成于 2026-12-15 15:171
+# 【已验证 · s8 五项全通 100 分 2026-12-15 15:17】由 D 档向导生成于 2026-12-15 15:173
 # 站点：https://www.fofo33.com
 # -*- coding: utf-8 -*-
 # 接口形态：静态 HTML 列表页（html_ssr）
@@ -21,7 +21,7 @@ REFERER = 'https://www.fofo33.com/'
 COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 12
-NAME = 'fofo33_v3'
+NAME = 'fofo33_v4'
 
 # {tid} 分类 id，{pg} 页码，{id} 详情 id，{key} 关键词
 PATH_LIST = '/{tid}/0-0-0-0?page={pg}'
@@ -51,14 +51,13 @@ CLASSES = [
 ]
 
 
-def _headers():
+def _headers(ref=None):
     h = {'User-Agent': UA,
          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
          # 明说不压缩：壳里的 urllib 不会自动解 gzip，万一服务端硬压就是乱码
          'Accept-Encoding': 'identity'}
-    if REFERER:
-        h['Referer'] = REFERER
+    h['Referer'] = ref or REFERER
     return h
 
 
@@ -265,6 +264,98 @@ def _sid_eps(html):
         seen.add(sid)
         out.append((nm or sid, sid))
     return out
+
+
+def _shift1(t):
+    return ''.join(chr(ord(c) - 1) for c in t)
+
+
+def _dec_val(v):
+    """站点 decryptDict 的等价实现：键和字符串逐字符 -1，
+    解出来若形如 JSON 字符串/数组（"\\u7b2c01\\u96c6" 这种）再解一层。"""
+    if isinstance(v, list):
+        return [_dec_val(x) for x in v]
+    if isinstance(v, dict):
+        return {_shift1(k): _dec_val(x) for k, x in v.items()}
+    if isinstance(v, str):
+        t = _shift1(v)
+        if t[:1] in ('"', '[', '{'):
+            try:
+                return json.loads(t)
+            except Exception:
+                return t
+        return t
+    return v
+
+
+def _brace_block(html, start):
+    """从 start（指向 '{'）开始，配平括号取出整块。不能靠非贪婪正则：
+    每条选集自带 '}'，正则会把它截成一条。"""
+    d = 0
+    q = ''
+    i = start
+    while i < len(html):
+        c = html[i]
+        if q:
+            if c == '\\':
+                i += 2
+                continue
+            if c == q:
+                q = ''
+        elif c in ('"', "'"):
+            q = c
+        elif c == '{':
+            d += 1
+        elif c == '}':
+            d -= 1
+            if d == 0:
+                return html[start:i + 1]
+        i += 1
+    return ''
+
+
+def _url_lines(html):
+    """把详情页里的 var urlList = decryptDict({...}) 解成多条线路：
+    [('优质(4)', [('第01集', '41709598'), ...]), ('无尽(4)', [...])]
+
+    只认第一条线路是以前的做法（旧版只抠 sid，全站合成"网页线路"一条），
+    站点其实给了 4~5 条不同资源商，解锁多条＝多几个能播的备胎。"""
+    if not html or 'decryptDict' not in html:
+        return []
+    m = re.search(r'var\s+urlList\s*=\s*decryptDict\(\s*(\{)', html)
+    if not m:
+        return []
+    blk = _brace_block(html, m.start(1))
+    if not blk:
+        return []
+    try:
+        import ast
+        data = ast.literal_eval(blk)      # 站点是 JS 字面量，单引号，literal_eval 能吃
+    except Exception:
+        return []
+    try:
+        out = _dec_val(data)
+    except Exception:
+        return []
+    names = out.get('source') or []
+    lists = out.get('url_list') or []
+    if not names or not isinstance(lists, list):
+        return []
+    res = []
+    for nm, eps in zip(names, lists):
+        if not isinstance(eps, list):
+            continue
+        got = []
+        for ep in eps:
+            if not isinstance(ep, dict):
+                continue
+            sid = str(ep.get('sid') or '').strip()
+            t = str(ep.get('title') or ep.get('name') or '').strip() or '播放'
+            if sid and re.match(r'^[0-9A-Za-z_\-]+$', sid):
+                got.append((t, sid))
+        if got:
+            res.append((re.sub(r'\(\d+\)\s*$', '', str(nm)).strip() or '线路%d' % (len(res) + 1), got))
+    return res
 
 
 def _ld_items(html):
@@ -583,32 +674,57 @@ class Spider(object):
             href, nm = m.group(1), _clean(m.group(2))[:20]
             if href and nm and not any(e[1] == _abs(href) for e in eps):
                 eps.append((nm, _abs(href)))
+        pfrom, purl = '', ''
         if PLAY_KIND == 'source_post':
-            # 播放地址不在页面里，只在 urlList 里给 sid。
-            # 页面上"播放"按钮那种半截链接会先被上面抽到一条，别让它顶掉整张选集表
-            _eps2 = _sid_eps(html)
-            if _eps2:
-                eps = _eps2
+            # 播放地址不在页面里，只在 urlList 里给 sid，且是**多条线路**
+            lines = _url_lines(html)
+            if lines:
+                froms, urls = [], []
+                for lname, leps in lines[:6]:
+                    froms.append(lname)
+                    urls.append('#'.join('%s$%s@%s' % (t, sid, str(vid))
+                                         for t, sid in leps))
+                # 再挂一条"网页解析"兜底：某条线路换票失败时还能交壳去解详情页
+                froms.append('网页解析')
+                urls.append('立即播放$web@%s' % str(vid))
+                pfrom, purl = '$$$'.join(froms), '$$$'.join(urls)
+            else:
+                _eps2 = _sid_eps(html)
+                if _eps2:
+                    eps = _eps2
+        if not pfrom:
+            pfrom = '网页线路' if eps else ''
+            purl = '#'.join('%s$%s' % (n, u) for n, u in eps)
         vod = {
             'vod_id': str(vid),
             'vod_name': name,
             'vod_pic': pic,
             'vod_content': desc,
-            'vod_play_from': '网页线路' if eps else '',
-            'vod_play_url': '#'.join('%s$%s' % (n, u) for n, u in eps),
+            'vod_play_from': pfrom,
+            'vod_play_url': purl,
         }
         return {'list': [vod]}
 
     def playerContent(self, flag, id, vipFlags=None):
         u = str(id or '')
-        if PLAY_KIND == 'source_post' and not u.startswith('http'):
+        # 集 id 形如 <sid>@<分类>/<数字>：sid 用来换票，path 用来拼详情页
+        sid, path = (u.split('@', 1) + [''])[:2] if '@' in u else (u, '')
+        det = _url(PATH_DETAIL, id=path) if path else _host() + '/'
+        if sid == 'web':
+            # 网页解析线路：交壳内 webview 解详情页
+            return {'parse': 1, 'jx': 1, 'url': det, 'header': _headers(det)}
+        if PLAY_KIND == 'source_post' and sid and not sid.startswith('http'):
             # 播放地址不在页面里：拿集 id 现换
-            t = _post(_url(SRC_PATH), {'id': u}).strip().strip('"')
+            t = _post(_url(SRC_PATH), {'id': sid}).strip().strip('"')
             if t.startswith('http'):
-                return {'parse': 0, 'url': t, 'header': _headers()}
-        if u.startswith('http') and re.search(r'\.(m3u8|mp4|flv)(\?|$)', u, re.I):
-            return {'parse': 0, 'url': u, 'header': _headers()}
-        return {'parse': 1, 'url': u, 'jx': 1, 'header': _headers()}
+                h = _headers(det)
+                h['x-platform'] = 'web'
+                h['X-Requested-With'] = 'XMLHttpRequest'
+                return {'parse': 0, 'url': t, 'header': h}
+        if sid.startswith('http') and re.search(r'\.(m3u8|mp4|flv)(\?|$)', sid, re.I):
+            return {'parse': 0, 'url': sid, 'header': _headers()}
+        # 换票失败别回空：交壳解析详情页，比转圈强
+        return {'parse': 1, 'jx': 1, 'url': det, 'header': _headers(det)}
 
 
 if __name__ == '__main__':
