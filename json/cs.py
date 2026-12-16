@@ -1,15 +1,16 @@
-# 【已验证 · s8 前四项全通 90 分 2026-12-16 19:29】由 D 档向导生成于 2026-12-16 19:29
-# 站点：https://dongpian20.com
+# 【未验证】由 D 档向导生成于 2026-12-16 19:418
+# 站点：https://zhaoju4.com
+# [自动] 已把抓包采到的 cookie(366 字符)写进 COOKIE；失效就重跑抓包脚本或重粘 cURL
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 7/5 项
 # -*- coding: utf-8 -*-
 # 接口形态：REST 分页目录（browse/catalog）（rest_catalog）
 #   列表 /v1/browse/catalog?kind={tid}&page={pg}&offset={off}&limit={lim}&sort=heat_desc
 #   搜索 /v1/browse/catalog?q={key}
 #   详情 /v1/catalog/{id}
-#   签名 hmac-sha256 / header / 密钥 8b9a908a…
+#   签名 hmac-sha256 / header / 密钥 8f18c8e4…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 19:29   站点：https://dongpian20.com
+# 由 tvtool 生成于 2026-12-16 19:41   站点：https://zhaoju4.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -17,8 +18,8 @@
 # 怎么挂进影视仓 / TVBox：
 #   1) 本文件扔进播放器的 py 目录（一般是 .../TVBox/py/ 或 影视仓/py/）
 #   2) 配置 json 的 sites 里加一行，type=3、api=py://文件名（不带 .py）
-#   3) 例子：{"key":"dongpian20","name":"向导源","type":3,
-#            "api":"py://dongpian20","searchable":1,"quickSearch":1,"filterable":1}
+#   3) 例子：{"key":"zhaoju4","name":"向导源","type":3,
+#            "api":"py://zhaoju4","searchable":1,"quickSearch":1,"filterable":1}
 #   4) 改了文件名，api 里也要跟着改；想多个站并存，文件名别重复
 
 def _read_text(fp):
@@ -53,7 +54,8 @@ def _ssl_ctx():
 
 
 HOSTS = [
-    'https://dongpian20.com',
+    'https://zhaoju4.com',
+    'https://m5.ddjzis.cn',
 ]
 API = ''
 PATH_LIST = '/v1/browse/catalog?kind={tid}&page={pg}&offset={off}&limit={lim}&sort=heat_desc'
@@ -72,22 +74,22 @@ PLAY_LINE_KEY = 'line'            # 第二段结果里真实地址所在的键
 PLAY_TICKET = 'resolve://'        # 线路 url 的 ticket 前缀
 PLAY_LINE_SEP = '@@'  # 详情里 token<分隔>线路id，留空表示不分
 
-UA = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36'
-REFERER = 'https://dongpian20.com/'
-COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
+UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36'
+REFERER = 'https://zhaoju4.com/'
+COOKIE = 'ai_movie_home_address_visited_v1=1; ai_movie_session=ums2_default.eyJ2IjoxLCJzdWIiOiJ1c2VyXzcwMDNiMjEwLTAyYzYtNGRjNS04OWQzLWUxOTVhNzg0MjEwZCIsInBpZCI6InpoYW9qdS1haSIsInNpZCI6InNpdGVfYTNmZTRlN2MtN2MwMy00MDQ1LWEzZWUtZWUwZTBkNDkxZWZhIiwiaWF0IjoxNzk3NDIxMjU0LCJleHAiOjE4Mjg5NTcyNTQsImp0aSI6Ik9LNzRBdGwzZnNvWGlCTmw1NXhPVFdLQiJ9.f7pKi_plCGP_fXgfrZibk8pLGNDfU1lhQk8sKROVjxc'              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 8
 NAME = '向导源'
 
 # 固定请求头：真站常校验 x-client-name / x-client-version 这类，缺一个就 401。
 # 抓包样本里除签名/时间戳/cookie 以外的头，向导会自动挑进来。
-EXTRA_HEADERS = {'x-ai-movie-build-version': 'dongpiandi-v2026.12.14.3-episode-fullscreen-fb7a7813c5dd-web', 'x-ai-movie-protocol-version': '2026-07-05.library-v2.playback-v1', 'x-ai-movie-client-version': '1.0.0', 'x-ai-movie-site-host': '{host}', 'x-ai-movie-client-name': 'movie-search-frontend'}
+EXTRA_HEADERS = {'x-ai-movie-build-version': '20261021T204524Z-98df10a3f414-98df10a3f414-98df10a3f414', 'x-ai-movie-protocol-version': '2026-07-05.library-v2.playback-v1', 'x-ai-movie-client-version': '1.0.0', 'x-ai-movie-site-host': '{host}', 'x-ai-movie-client-name': 'movie-search-frontend'}
 
 # ---- 签名（C3/D4/P7）----
 # 站点要求带 sign 才给数据。规则各站不同：拼什么字段、用什么分隔符、算 md5 还是
 # hmac、放 query 还是放 header。全部提到顶部，换站只改这一段。
 SIGN_MODE = 'header'          # '' 不签；'query' 拼到 URL；'header' 放请求头
-SIGN_KEY = '8b9a908a05eac640e1ee06f52acaa741bfe4ba9e004eeffdbeb635e532e06666'           # 签名密钥
+SIGN_KEY = '8f18c8e472a9fefbab7108f5c447f69b48a4b5d34f662ed83163167fc10fb3b8'           # 签名密钥
 SIGN_FIELDS = 'method,path+search,ts,nonce'        # 参数字段，逗号分隔按源码顺序；path+query 表示中间不加分隔
 SIGN_ALGO = 'hmac-sha256'       # md5 / sha1 / sha256 / hmac_sha256 / hmac_sha1
 SIGN_SEP = '\n'           # 字段分隔符：'' 直连；'\n' 换行；'&'
@@ -96,7 +98,7 @@ SIGN_TS_UNIT = 'ms'     # 时间戳：ms 毫秒 / s 秒
 SIGN_NONCE_LEN = 32     # nonce 的十六进制长度（站点会校验长度的改这里）
 
 # 从接口响应里取列表 / 分类的键路径，按站点实际返回改
-KEY_LIST = 'data.list'
+KEY_LIST = 'cards'
 KEY_CLASS = 'data.class'
 KEY_PAGE = 'data.pagecount'
 
@@ -124,12 +126,15 @@ GUEST_PATHS = ('/v1/users/anonymous', '/api/users/anonymous', '/v1/anonymous',
 FIELD = {
     "id": "id",
     "name": "title",
+    "pic": "poster_url",
+    "remarks": "remarks",
     "year": "year",
     "area": "area",
-    "lang": "language",
     "actor": "actors",
-    "pic": "poster_url",
-    "remarks": "remarks"
+    "director": "directors",
+    "content": "description",
+    "play_from": "vod_play_from",
+    "play_url": "vod_play_url"
 }
 
 CLASSES = [
