@@ -1,6 +1,5 @@
-# 【已验证 · s8 前四项全通 90 分 2026-12-16 21:39】由 D 档向导生成于 2026-12-16 21:39
+# 【已验证 · s8 前四项全通 90 分 2026-12-16 22:03】由 D 档向导生成于 2026-12-16 22:03
 # 站点：https://zhaoju4.com
-# [自动] 已把抓包采到的 cookie(366 字符)写进 COOKIE；失效就重跑抓包脚本或重粘 cURL
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 8/5 项
 # -*- coding: utf-8 -*-
 # 接口形态：REST 分页目录（browse/catalog）（rest_catalog）
@@ -10,7 +9,7 @@
 #   签名 hmac-sha256 / header / 密钥 8f18c8e4…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 21:39   站点：https://zhaoju4.com
+# 由 tvtool 生成于 2026-12-16 22:03   站点：https://zhaoju4.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -55,7 +54,6 @@ def _ssl_ctx():
 
 HOSTS = [
     'https://zhaoju4.com',
-    'https://m5.ddjzis.cn',
 ]
 API = ''
 PATH_LIST = '/v1/browse/catalog?kind={tid}&page={pg}&offset={off}&limit={lim}&sort=heat_desc'
@@ -74,9 +72,9 @@ PLAY_LINE_KEY = 'line'            # 第二段结果里真实地址所在的键
 PLAY_TICKET = 'resolve://'        # 线路 url 的 ticket 前缀
 PLAY_LINE_SEP = '@@'  # 详情里 token<分隔>线路id，留空表示不分
 
-UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36'
+UA = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36'
 REFERER = 'https://zhaoju4.com/'
-COOKIE = 'ai_movie_home_address_visited_v1=1; ai_movie_session=ums2_default.eyJ2IjoxLCJzdWIiOiJ1c2VyXzJmN2NjNWIwLTBmOTktNGExOC05OWRlLTFjNjk5YzFkOTI1ZCIsInBpZCI6InpoYW9qdS1haSIsInNpZCI6InNpdGVfYTNmZTRlN2MtN2MwMy00MDQ1LWEzZWUtZWUwZTBkNDkxZWZhIiwiaWF0IjoxNzk3NDI4MzM4LCJleHAiOjE4Mjg5NjQzMzgsImp0aSI6IlFpMU54UGdfUUlMcF82ckpMeFppWnVkUCJ9.W9MebB7UbpZFC-DTeGyEzyydexQxshjJxj4MFJi0RzA'              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
+COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 8
 NAME = '向导源'
@@ -1258,10 +1256,19 @@ class Spider(object):
         try:
             _l = [_vod(x) for x in (_nest or [])][:PAGE_LIMIT]
             if not _l:
-                _tid = cls[0]['type_id'] if cls else ''
-                _l = [_vod(x) for x in _items(
-                    _json(_url(PATH_LIST, tid=_tid, pg=1,
-                               window=FILTER_DEFAULT, off=0, lim=PAGE_LIMIT)))]
+                # 走 categoryContent 的取数路径，别在这里自己拼 URL：
+                # 它的第一段分类常是 all，而真站 kind=all 直接 400（dongpian20、
+                # zhaoju4 都是），自己拼就只能拿回空白 —— 进壳后首页一片空，
+                # 看着像"栏目加载不出来"。categoryContent 里已把 kind=all 剔掉。
+                _cand = ([cls[0]['type_id']] if cls else []) + \
+                        [t for t, _ in CLASSES[1:3]]
+                for _t in _cand:
+                    try:
+                        _l = self.categoryContent(_t, 1, False, {}).get('list') or []
+                    except Exception:
+                        _l = []
+                    if _l:
+                        break
             if _l:
                 out['list'] = _l
         except Exception:
