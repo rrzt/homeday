@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-15 22:38】由 D 档向导生成于 2026-12-15 22:38
+# 【已验证 · s8 五项全通 100 分 2026-12-16 08:53】由 D 档向导生成于 2026-12-16 08:53
 # 站点：https://www.fofo33.com
 # [自动] 签名实测命中：；已填升级 SIGN_* 0/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 - / header / 密钥 …
 #   播放 直链
 # 向导源 · HTML 解析源
-# 由 tvtool 生成于 2026-12-15 22:38   站点：https://www.fofo33.com
+# 由 tvtool 生成于 2026-12-16 08:53   站点：https://www.fofo33.com
 #
 # 这类站没有公开 JSON 接口，靠正则从 HTML 里抠。
 # 站点改版后最先坏的就是下面的 RE_ITEM，其余不用动。
@@ -335,6 +335,9 @@ def _parse_filters(html, tid):
     seg2 = html[k:k + 40000] if k >= 0 else html
     parts = re.split(r'<dt>', seg2)[1:6]
     out = []
+    have = set()        # 本页已产出的 key。判重只能看这一页：拿全局 _SLOTS 判，
+                        # 第二个分类解析时 f0~f3 都在里面，排序那一组会被误判成
+                        # "已经有了"而整组丢掉（实测 4 个分类只剩 3 组）
     for p in parts:
         label = re.sub(r'<[^>]+>', '', p.split('</dt>')[0]).strip().rstrip('：:')
         body = p.split('</dt>', 1)[1] if '</dt>' in p else ''
@@ -361,6 +364,9 @@ def _parse_filters(html, tid):
         if not vals:
             continue
         key = 'f%d' % slot
+        if key in have:
+            continue
+        have.add(key)
         out.append({'key': key, 'name': label or ('条件%d' % (len(out) + 1)),
                     'value': vals})
         _SLOTS[key] = slot
@@ -372,7 +378,7 @@ def _parse_filters(html, tid):
         if len(extra) >= 2:
             nums2 = [_num_slots(e[0]) for e in extra]
             for c in range(4):
-                if len(set(n[c] for n in nums2)) < 2 or ('f%d' % c) in _SLOTS:
+                if len(set(n[c] for n in nums2)) < 2 or ('f%d' % c) in have:
                     continue
                 vals2, seen2 = [], set()
                 for e, n in zip(extra, nums2):
@@ -425,7 +431,7 @@ def _all_filters(first='', html0=''):
 
         def _job(t):
             try:
-                g = _filters_of(t, html0 if t == first else '', 8)
+                g = _filters_of(t, html0 if t == first else '', 6)
             except Exception:
                 g = []
             if g:
@@ -438,7 +444,7 @@ def _all_filters(first='', html0=''):
             th.start()
             ths.append(th)
         for th in ths:
-            th.join(10)
+            th.join(7)
     except Exception:
         pass
     return out
@@ -707,15 +713,16 @@ class Spider(object):
                 out['list'] = _items0[:30]
         except Exception:
             pass
-        # 筛选面板：壳不一定用 filter=True 调 homeContent（有的只调 homeContent()），
-        # 只在 filter 时给的话，界面里连筛选条都不出现。首次解析完就落缓存，
-        # 之后每次只是把内存里那份 dict 再拼一遍，几乎不耗时。
-        if filter or not any(_FILT.values()):
-            # 筛选面板从分类页现场解析，第一个分类复用上面这份 html
-            try:
-                out['filters'] = _all_filters(_tid, html0)
-            except Exception:
-                out['filters'] = {}
+        # 筛选面板：**无条件**给。原先写成「只在 filter 为真、或缓存还空着时才给」，
+        # 看着像"无条件"，实际第一把被 homeVideoContent（内部调 homeContent(False)）
+        # 吃掉——那次返回带 filters 但壳只读 list，filters 被丢掉；等到壳真正调
+        # homeContent 时 _FILT 已有值，条件不成立，**这一把永远不带了**。
+        # 界面表现就是"分类进去了，但一条筛选都没有"。
+        # 命中缓存后只是把内存里那份 dict 再拼一遍，0.00s，没有额外代价。
+        try:
+            out['filters'] = _all_filters(_tid, html0)
+        except Exception:
+            out['filters'] = {}
         return out
 
     def homeVideoContent(self):
