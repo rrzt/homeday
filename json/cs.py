@@ -1,1123 +1,522 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-16 13:11】由 D 档向导生成于 2026-12-16 13:11
-# 站点：https://dongpian20.com
-# [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 7/5 项
 # -*- coding: utf-8 -*-
-# 接口形态：REST 分页目录（browse/catalog）（rest_catalog）
-#   列表 /v1/browse/catalog?kind={tid}&page={pg}&offset={off}&limit={lim}&sort=heat_desc
-#   搜索 /v1/browse/catalog?q={key}
-#   详情 /v1/catalog/{id}
-#   签名 hmac-sha256 / header / 密钥 8b9a908a…
-#   播放 两段式 resolve→resolve-line
-# 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 13:11   站点：https://dongpian20.com
-#
-# 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
-# 改站点：改 HOSTS / API，必要时改下面四个 PATH。
-#
-# 怎么挂进影视仓 / TVBox：
-#   1) 本文件扔进播放器的 py 目录（一般是 .../TVBox/py/ 或 影视仓/py/）
-#   2) 配置 json 的 sites 里加一行，type=3、api=py://文件名（不带 .py）
-#   3) 例子：{"key":"dongpian20","name":"向导源","type":3,
-#            "api":"py://dongpian20","searchable":1,"quickSearch":1,"filterable":1}
-#   4) 改了文件名，api 里也要跟着改；想多个站并存，文件名别重复
-
-def _read_text(fp):
-    """读响应体：服务端没理会 identity 照样压 gzip 的情况自己解，
-    否则 decode 出来是乱码，正则一条都匹配不上。
-    """
-    b = fp.read()
-    try:
-        if b[:2] == b'\x1f\x8b':
-            import gzip
-            b = gzip.decompress(b)
-        elif b[:2] in (b'\x78\x9c', b'\x78\x01'):
-            import zlib
-            b = zlib.decompress(b)
-    except Exception:
-        pass
-    try:
-        return b.decode('utf-8', 'ignore')
-    except Exception:
-        return ''
-
-
-def _ssl_ctx():
-    """手机壳里没有 CA 证书：默认上下文会 CERTIFICATE_VERIFY_FAILED，
-    请求全变空。这里统一返回不校验的上下文，失败就退回默认值。
-    """
-    try:
-        import ssl
-        return ssl._create_unverified_context()
-    except Exception:
-        return None
-
-
-HOSTS = [
-    'https://dongpian20.com',
-]
-API = ''
-PATH_LIST = '/v1/browse/catalog?kind={tid}&page={pg}&offset={off}&limit={lim}&sort=heat_desc'
-PATH_DETAIL = '/v1/catalog/{id}'
-PATH_SEARCH = '/v1/browse/catalog?q={key}'
-
-# ---- 两段式播放（token 换票）----
-# 有些站不直接给 m3u8：先 GET PLAY_RESOLVE 拿线路表，再 POST PLAY_LINE_API
-# 把 ticket 换成真实地址。留空就沿用"直链直放，其余交给播放器嗅探"。
-PLAY_RESOLVE = '/v1/playback/resolve/{token}'        # 形如 /v1/playback/resolve/{token}
-PLAY_RESOLVE_Q = '?view=compact'    # 第一段的 query，形如 ?view=compact
-PLAY_LINE_API = '/v1/playback/resolve-line'      # 形如 /v1/playback/resolve-line
-PLAY_LINE_Q = '?view=compact'
-PLAY_LINES_KEY = 'line_options'   # 线路表在响应里的键
-PLAY_LINE_KEY = 'line'            # 第二段结果里真实地址所在的键
-PLAY_TICKET = 'resolve://'        # 线路 url 的 ticket 前缀
-PLAY_LINE_SEP = '@@'  # 详情里 token<分隔>线路id，留空表示不分
-
-UA = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36'
-REFERER = 'https://dongpian20.com/'
-COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
-USE_REQUESTS = True
-TIMEOUT = 8
-NAME = '向导源'
-
-# 固定请求头：真站常校验 x-client-name / x-client-version 这类，缺一个就 401。
-# 抓包样本里除签名/时间戳/cookie 以外的头，向导会自动挑进来。
-EXTRA_HEADERS = {'x-ai-movie-build-version': 'dongpiandi-v2026.12.14.3-episode-fullscreen-fb7a7813c5dd-web', 'x-ai-movie-protocol-version': '2026-07-05.library-v2.playback-v1', 'x-ai-movie-client-version': '1.0.0', 'x-ai-movie-site-host': '{host}', 'x-ai-movie-client-name': 'movie-search-frontend'}
-
-# ---- 签名（C3/D4/P7）----
-# 站点要求带 sign 才给数据。规则各站不同：拼什么字段、用什么分隔符、算 md5 还是
-# hmac、放 query 还是放 header。全部提到顶部，换站只改这一段。
-SIGN_MODE = 'header'          # '' 不签；'query' 拼到 URL；'header' 放请求头
-SIGN_KEY = '8b9a908a05eac640e1ee06f52acaa741bfe4ba9e004eeffdbeb635e532e06666'           # 签名密钥
-SIGN_FIELDS = 'method,path+search,ts,nonce'        # 参数字段，逗号分隔按源码顺序；path+query 表示中间不加分隔
-SIGN_ALGO = 'hmac-sha256'       # md5 / sha1 / sha256 / hmac_sha256 / hmac_sha1
-SIGN_SEP = '\n'           # 字段分隔符：'' 直连；'\n' 换行；'&'
-SIGN_HEADERS = 'x-ai-movie-signature=sign,x-ai-movie-timestamp=ts,x-ai-movie-nonce=nonce'       # header 模式：真名=逻辑名，如 X-Sign=sign,X-Timestamp=ts
-SIGN_TS_UNIT = 'ms'     # 时间戳：ms 毫秒 / s 秒
-SIGN_NONCE_LEN = 32     # nonce 的十六进制长度（站点会校验长度的改这里）
-
-# 从接口响应里取列表 / 分类的键路径，按站点实际返回改
-KEY_LIST = 'data.list'
-KEY_CLASS = 'data.class'
-KEY_PAGE = 'data.pagecount'
-
-# 详情里内嵌剧集不全时补页的路径（形如 /v1/catalog/{id}/episodes），留空不补
-PATH_EPISODES = '/v1/catalog/{id}/episodes'
-EPISODES_LIMIT = 48
-# 每页条数：搜索/翻页兜底用
-PAGE_LIMIT = 20
-# 分类筛选（榜单/地区/年份这类），壳端渲染成下拉；空则不出筛选
-FILTERS = []
-# 每个分类各自的筛选项（{tid: [{'key','name','value':[{'n','v'}]}]}）。
-# 有的站一部电影和一部短剧的筛选行完全不一样（zhaoju4：电影 分类/地区/语言/年份/排序，
-# 短剧还要多 状态/形式），一份 FILTERS 套所有分类会张冠李戴，所以这里按 tid 分开。
-FILTERS_TID = {}
-FILTER_DEFAULT = ''
-# 会话缺失时自动开的游客会话（官方线路要这个）
-GUEST_PATHS = ('/v1/users/anonymous', '/api/users/anonymous', '/v1/anonymous',
-               '/users/anonymous', '/anonymous')
-
-FIELD = {
-    "id": "id",
-    "name": "title",
-    "year": "year",
-    "area": "area",
-    "lang": "language",
-    "actor": "actors",
-    "pic": "poster_url",
-    "remarks": "remarks"
-}
-
-CLASSES = [
-    ('movie', '电影'),
-    ('series', '剧集'),
-    ('short_drama', '短剧'),
-    ('anime', '动漫'),
-    ('variety', '综艺'),
-]
-
+# 懂片帝 - TVBox / 追剧影视 通用 Python 爬虫
+# 站点：https://dongpian20.com
+# 接口：/v1/* REST API（HMAC-SHA256 请求签名，换行分隔）
+# 分类：大家都在看（全部/电影/剧集/短剧/动漫/综艺 × 日榜/周榜/月榜/总榜）
+import sys
 import json
-import os
-import re
 import time
-import uuid
-import urllib.parse
-import urllib.request
+import hmac
+import hashlib
+import os
+import requests
 
+# ↓↓↓ TVBox Python 插件必需：base 包在上一级目录，这一行不能删 ↓↓↓
+sys.path.append('..')
 
-def _sign_ctx(url, method='GET'):
-    """按顶部规则算出 (ts, nonce, sign)。"""
-    import hashlib
-    import hmac
-    import time
-    p = urllib.parse.urlsplit(url)
-    _pth = (p.path or '/').rstrip('/') or '/'
-    ts = str(int(time.time() * (1000 if SIGN_TS_UNIT == 'ms' else 1)))
-    if SIGN_NONCE_LEN == 12:
-        nonce = '%012x' % (int(time.time() * 1e6) & 0xffffffffffff)
-    else:
-        # 站点校验 nonce 长度时按配置生成（dongpian17 是 16 字节 = 32 位 hex）
-        nonce = os.urandom(48).hex()[:max(6, SIGN_NONCE_LEN)]
-    vals = {
-        'method': method.upper(), 'path': _pth, 'url': _pth, 'uri': _pth,
-        'query': p.query or '', 'qs': p.query or '',
-        # search 带问号：站点多半按 path+search 拼，少了 ? 签名就对不上
-        'search': ('?' + p.query) if p.query else '',
-        'ts': ts, 'timestamp': ts, 'time': ts,
-        'nonce': nonce, 'secret': SIGN_KEY, 'key': SIGN_KEY,
-    }
-    sep = SIGN_SEP.replace('\\n', '\n').replace('\\t', '\t')
-    parts = []
-    for grp in [x.strip().lower() for x in SIGN_FIELDS.split(',') if x.strip()]:
-        # path+query 这种写法表示两段直接相连，中间不加分隔符（找剧/懂片帝就是这样）
-        if '+' in grp:
-            parts.append(''.join(str(vals.get(g.strip(), SIGN_KEY))
-                                 for g in grp.split('+')))
-        else:
-            parts.append(str(vals.get(grp, SIGN_KEY)))
-    raw = sep.join(parts) or (SIGN_KEY + _pth + ts)
-    algo = (SIGN_ALGO or 'md5').lower()
-    if algo.startswith('hmac'):
-        h = algo.split('_')[-1] if '_' in algo else 'sha256'
-        sign = hmac.new(SIGN_KEY.encode(), raw.encode(),
-                        getattr(hashlib, h, hashlib.sha256)).hexdigest()
-    else:
-        sign = getattr(hashlib, algo, hashlib.md5)(raw.encode()).hexdigest()
-    return ts, nonce, sign
+try:
+    from base.spider import Spider as BaseSpider
+except Exception:
+    BaseSpider = None
 
+requests.packages.urllib3.disable_warnings()
 
-def _signed(url, method='GET'):
-    """query 模式：把 ts/nonce/sign 拼到 URL 上；没配就原样返回。"""
-    if SIGN_MODE != 'query' or not SIGN_KEY:
-        return url
-    ts, nonce, sign = _sign_ctx(url, method)
-    kv = []
-    for f in [x.strip().lower() for x in SIGN_FIELDS.split(',') if x.strip()]:
-        if f in ('ts', 'timestamp', 'time'):
-            kv.append('ts=' + ts)
-        elif f == 'nonce':
-            kv.append('nonce=' + nonce)
-    kv.append('sign=' + sign)
-    p = urllib.parse.urlsplit(url)
-    sep = '&' if p.query else '?'
-    return url + sep + '&'.join(kv)
+if BaseSpider is None:
+    class BaseSpider(object):
+        def __init__(self):
+            self.extend = ''
 
-
-def _signed_headers(url, method='GET'):
-    """header 模式：返回要加的请求头（sign 在头里，不在 URL）。"""
-    if SIGN_MODE != 'header' or not SIGN_KEY:
-        return {}
-    ts, nonce, sign = _sign_ctx(url, method)
-    pool = {'ts': ts, 'timestamp': ts, 'nonce': nonce, 'sign': sign}
-    out = {}
-    for item in (SIGN_HEADERS or '').split(','):
-        item = item.strip()
-        if '=' not in item:
-            continue
-        real, logical = item.split('=', 1)
-        out[real.strip()] = pool.get(logical.strip().lower(), sign)
-    if not out:
-        out['X-Sign'] = sign
-    return out
-
-
-
-def _cur_dom():
-    """当前域名，给 {host} 占位用。不触发探活 —— 探活本身要发请求、
-    请求要带请求头，这里再调 _host() 就是死循环。"""
-    try:
-        if _CUR and _CUR[0]:
-            return _CUR[0].split('://')[-1].rstrip('/')
-    except Exception:
-        pass
-    return (HOSTS[0] if HOSTS else '').split('://')[-1].rstrip('/')
-
-
-PARSE_API = ''    # 外挂解析站：http://解析站/api/index?appid=10001&videoUrl=
-
-
-def _parse_wrap(u):
-    # 最终地址若是网页、或站点自定义协议（lvdou+xxx 这种壳不认的），
-    # 就交给第三方解析服务；PARSE_API 留空则完全保持原行为。
-    if not PARSE_API or not u:
-        return None
-    s = str(u)
-    if re.search(r'\.(m3u8|mp4|flv)(\?|$)', s, re.I):
-        return None
-    return {'parse': 1, 'jx': 1,
-            'url': PARSE_API + urllib.parse.quote(s, ''),
-            'header': _headers()}
-
-
-def _headers():
-    h = {'Accept-Language': 'zh-CN,zh;q=0.9', 'Accept-Encoding': 'identity', 'User-Agent': UA, 'Accept': 'application/json, text/plain, */*'}
-    if COOKIE:
-        h['Cookie'] = COOKIE
-    if REFERER:
-        h['Referer'] = REFERER
-    if EXTRA_HEADERS:
-        h.update(EXTRA_HEADERS)
-        # site-host 这类头写的是"我是哪个域名"：生成时留 {host}，运行时按
-        # 当前域名填。写死成抓包那天的域名，换域名/多域名就全被服务端
-        # 当成另一个站，详情直接回前端页面
-        for _k, _v in list(h.items()):
-            if isinstance(_v, str) and '{host}' in _v:
-                h[_k] = _v.replace('{host}', _cur_dom())
-    return h
-
-
-def _raw(url, timeout=None):
-    to = timeout or TIMEOUT
-    url = _signed(url)                    # query 模式：签名拼到 URL 上
-    _hd = _headers()
-    _hd.update(_signed_headers(url))      # header 模式：签名放请求头
-    if USE_REQUESTS:
-        try:
-            import requests
-            _s = _sess()
-            r = _s.get(url, headers=_hd, timeout=to)
-            if r.status_code == 200:
-                return r.text
-        except Exception:
+        def init(self, extend=""):
             pass
-    try:
-        req = urllib.request.Request(url, headers=_hd)
-        with urllib.request.urlopen(req, timeout=to, context=_ssl_ctx()) as r:
-            return _read_text(r)
-    except Exception:
-        return ''
 
+        def getName(self):
+            return ""
 
-def _json(url, timeout=None):
-    txt = _raw(url, timeout)
-    if not txt:
-        return {}
-    try:
-        j = json.loads(txt)
-        return j if isinstance(j, dict) else {}
-    except Exception:
-        return {}
+        def isVideoFormat(self, url):
+            return False
 
+        def manualVideoCheck(self):
+            return False
 
-def _dig(obj, path):
-    """按 'a.b.c' 取嵌套值，取不到返回 None。"""
-    cur = obj
-    for part in str(path or '').split('.'):
-        if not part:
-            continue
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        elif isinstance(cur, list) and part.isdigit():
-            i = int(part)
-            cur = cur[i] if i < len(cur) else None
-        else:
-            return None
-        if cur is None:
-            return None
-    return cur
-
-
-
-def _looks_vod(d):
-    """一条记录像不像"影片"：有名字字段 + 有 id 字段。"""
-    if not isinstance(d, dict):
-        return False
-    ks = set(k.lower() for k in d.keys())
-    has_name = bool(ks & set(['name', 'title', 'vod_name', 'subject', '显示名']))
-    has_id = bool(ks & set(['id', 'vid', 'vod_id', 'key', 'slug', 'uuid']))
-    return has_name and has_id
-
-
-def _find_list(obj, depth=0):
-    """不认死 KEY_LIST：递归找出响应里第一个"影片数组"。
-
-    站点各接口结构不一样（首页是 sections[0].cards、分类是 cards、详情是单个对象），
-    写死一个键路径换个接口就空。这里是自动兜底，KEY_LIST 配对了仍然优先用它。
-    """
-    if depth > 5 or obj is None:
-        return []
-    if isinstance(obj, list):
-        if obj and _looks_vod(obj[0]):
-            return obj
-        for x in obj[:3]:
-            r = _find_list(x, depth + 1)
-            if r:
-                return r
-        return []
-    if isinstance(obj, dict):
-        for v in obj.values():
-            r = _find_list(v, depth + 1)
-            if r:
-                return r
-    return []
-
-
-def _items(j):
-    """列表接口的条目：先按配置的 KEY_LIST 取，取不到就自适应找。"""
-    try:
-        got = _dig(j, KEY_LIST)
-    except Exception:
-        got = None
-    if isinstance(got, list) and got:
-        return got
-    return _find_list(j)
-
-
-def _is_official(ln):
-    """官方线路判定：label 含"官方"，或 provider_id 是 official-*/bytevod-*。"""
-    label = str(ln.get('label') or '')
-    prov = str(ln.get('provider_id') or '').lower()
-    return ('官方' in label or prov.startswith('official')
-            or prov.startswith('bytevod'))
-
-
-def _line_name(ln):
-    """线路名简化：'1080P-官方Z · 普通话' → '官方Z'；带 4K 的保留 4K 前缀。"""
-    label = str(ln.get('label') or ln.get('play_from')
-                or ln.get('provider_id') or '线路').strip()
-    if '官方' in label:
-        base = label.split('·')[0].strip()
-        for seg in reversed(base.split('-')):
-            if '官方' in seg:
-                nm = seg.strip()
-                if '4K' in base.upper() and not nm.upper().startswith('4K'):
-                    nm = '4K' + nm
-                return nm
-    return label
-
-
-def _multi_lines(eps):
-    """整季按"线路"克隆成多列，让影视仓能切线路。
-
-    真站详情只给一串 token，线路在 GET PLAY_RESOLVE 的 line_options 里。
-    取前几条（官方/4K 优先），每列写成 第N集$token@@线路id，播放时按 id 选线。
-    线路少或没配 PLAY_LINE_SEP 就返回 None，沿用单列。
-    """
-    if not (PLAY_RESOLVE and PLAY_LINE_SEP) or not eps:
-        return None
-    t0 = _ep_url(eps[0])
-    if not t0:
-        return None
-    try:
-        j = _json(_url(PLAY_RESOLVE, token=t0) + PLAY_RESOLVE_Q)
-    except Exception:
-        return None
-    lines = _dig(j, PLAY_LINES_KEY)
-    if not isinstance(lines, list):
-        return None
-    pre = PLAY_TICKET or 'resolve://'
-    pick = [x for x in lines
-            if isinstance(x, dict) and x.get('id')
-            and str(x.get('url') or '').startswith(pre)]
-    if len(pick) < 2:
-        return None
-    # 官方线路优先：够两条就只留官方的（普通资源站线路码率低、常 503）
-    _off = [x for x in pick if _is_official(x)]
-    if len(_off) >= 2:
-        pick = _off
-
-    def _sc(ln):
-        _s = 2
-        if _is_official(ln):
-            _s -= 2
-        if '4K' in str(ln.get('label') or '').upper():
-            _s -= 1
-        return _s
-
-    pick.sort(key=_sc)
-    froms, urls = [], []
-    _used = {}
-    for ln in pick[:3]:
-        lid = str(ln.get('id'))
-        nm = _line_name(ln)
-        if nm in _used:                 # 同名线路加序号，壳端才分得清
-            _used[nm] += 1
-            nm = '%s%d' % (nm, _used[nm])
-        else:
-            _used[nm] = 1
-        parts = []
-        for i, e in enumerate(eps):
-            u = _ep_url(e)
-            if u:
-                parts.append('%s$%s%s%s' % (_ep_name(e, i), u, PLAY_LINE_SEP, lid))
-        if parts:
-            froms.append(nm or '线路%d' % (len(froms) + 1))
-            urls.append('#'.join(parts))
-    if not froms:
-        return None
-    return '$$$'.join(froms), '$$$'.join(urls)
-
-
-def _vod_score(d):
-    """给一个 dict 打"像不像影片详情"的分。
-
-    详情响应常见 {"card": {...}} / {"data": {...}}；如果只找"第一个数组"，
-    会落进剧集数组（{title, token}），详情直接空 —— dongpian17 就是这样丢的。
-    """
-    ks = set(k.lower() for k in d.keys())
-    s = 0
-    if ks & set(['episodes', 'lines', 'play_url', 'plays', 'sources', 'videos']):
-        s += 4
-    if ks & set(['pic', 'poster', 'cover', 'image', 'thumb']):
-        s += 3
-    if ks & set(['remarks', 'score', 'year', 'area', 'actors', 'director']):
-        s += 2
-    if ks & set(['content', 'desc', 'description', 'intro', 'blurb']):
-        s += 2
-    return s
-
-
-def _one(j):
-    """详情接口：本身是影片对象，或藏在 card/data/... 里的那一条。"""
-    if _looks_vod(j):
-        return j
-    best, bs = {}, -1
-
-    def walk(o, depth=0):
-        nonlocal best, bs
-        if depth > 5 or o is None:
-            return
-        if isinstance(o, dict):
-            if _looks_vod(o):
-                sc = _vod_score(o)
-                if sc > bs:
-                    best, bs = o, sc
-            for v in o.values():
-                walk(v, depth + 1)
-        elif isinstance(o, list):
-            for x in o[:6]:
-                walk(x, depth + 1)
-
-    walk(j)
-    return best
-
-
-def _unwrap(v):
-    """外层记录套着内层卡片时，自动下钻一层。
-
-    真站上一条影片常长这样（前端自己拍平，接口并不拍平）：
-        {"variant_id":"av_x","card":{"title":"...","poster_url":"..."}}
-    若 FIELD 记的是外层键名（name=title），取值永远是空 —— 影视仓里就是
-    一片灰框、没名字没图。这里在名字取不到时往常见容器键钻一层救回来；
-    FIELD 已经带点号（card.title）时原样放行。
-    """
-    if not isinstance(v, dict):
-        return {}
-    _fn = FIELD.get('name') or ''
-    if not _fn:
-        return v
-    if _pick(v, _fn, '') not in ('', None):
-        return v
-    _leaf = _fn.split('.')[-1]
-    for _k in ('card', 'subject', 'item', 'info', 'data', 'vod', 'movie',
-               'video', 'variant'):
-        _in = v.get(_k)
-        if isinstance(_in, dict) and _pick(_in, _leaf, '') not in ('', None):
-            return _in
-    return v
-
-
-def _pick(v, key, dft=''):
-    if not key:
-        return dft
-    got = _dig(v, key)
-    return dft if got is None else got
-
-
-def _post_json(url, obj):
-    """POST JSON（签名按 POST 算）。两段式播放的第二段要用。"""
-    _body = json.dumps(obj).encode('utf-8')
-    url2 = _signed(url, 'POST')
-    hd = _headers()
-    hd['Content-Type'] = 'application/json'
-    hd.update(_signed_headers(url, 'POST'))
-    if USE_REQUESTS:
-        try:
-            import requests
-            r = requests.post(url2, headers=hd, data=_body, timeout=TIMEOUT)
-            if 200 <= r.status_code < 300:
-                return json.loads(r.text)
-        except Exception:
+        def destroy(self):
             pass
-    try:
-        req = urllib.request.Request(url2, data=_body, headers=hd, method='POST')
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_ctx()) as r:
-            return json.loads(_read_text(r))
-    except Exception:
-        return {}
+
+        def localProxy(self, param):
+            return None
+
+        def fetch(self, url, params=None, headers=None, cookies=None,
+                  timeout=15, verify=False, encoding="utf-8", **kwargs):
+            resp = requests.get(url, params=params, headers=headers,
+                                cookies=cookies, timeout=timeout,
+                                verify=verify, **kwargs)
+            resp.encoding = encoding
+            return resp
 
 
-_GUEST_TRIED = [False]
+class Spider(BaseSpider):
 
+    # 请求签名密钥（硬编码于前端 movie-card-runtime，HMAC-SHA256，消息为 方法\n路径+查询\n时间戳\n随机数）
+    SIGN_KEY = "8b9a908a05eac640e1ee06f52acaa741bfe4ba9e004eeffdbeb635e532e06666"
 
-def _guest():
-    """站点要游客会话时，POST 一次匿名会话，把 cookie 存回 COOKIE。
+    # 分类映射：tab名 → kind 参数
+    KINDS = [
+        ("all", "全部"),
+        ("movie", "电影"),
+        ("series", "剧集"),
+        ("short_drama", "短剧"),
+        ("anime", "动漫"),
+        ("variety", "综艺"),
+    ]
 
-    官方线路按游客配额计费，有会话就能免登录拿到 m3u8；换票返回
-    playback_user_session_required 时靠它自动恢复，不用人去粘 cookie。
-    """
-    global COOKIE
-    if _GUEST_TRIED[0]:
-        return False
-    _GUEST_TRIED[0] = True
-    for p in GUEST_PATHS:
-        try:
-            body = json.dumps({'anonymous_id': 'web_%s' % uuid.uuid4()}).encode('utf-8')
-            hd = _headers()
-            hd['Content-Type'] = 'application/json'
-            hd.update(_signed_headers(_host() + API + p, 'POST'))
-            req = urllib.request.Request(_host() + API + p, data=body,
-                                        headers=hd, method='POST')
-            with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_ctx()) as r:
-                ck = ''
-                for k, v in r.headers.items():
-                    if k.lower() == 'set-cookie':
-                        ck = v.split(';')[0]
-                        break
-                if ck:
-                    COOKIE = (COOKIE + '; ' + ck) if COOKIE else ck
-                    return True
-                if 200 <= r.status < 300:
-                    return True
-        except Exception:
-            continue
-    return False
+    # 榜单映射
+    WINDOWS = [
+        ("day", "日榜"),
+        ("week", "周榜"),
+        ("month", "月榜"),
+        ("total", "总榜"),
+    ]
 
-
-def _pagecount(j, pg, n):
-    """翻页上限：响应给 pagecount 就用它，其次看 pagination.has_more，
-    最后按"这页塞满了就还有下一页"兜底。
-
-    以前只认 KEY_PAGE，REST 站根本没有这个字段 → pagecount 恒 1，
-    影视仓只能翻一页，后面几万条内容全看不到。
-    """
-    v = _dig(j, KEY_PAGE)
-    try:
-        if v:
-            return int(v)
-    except Exception:
-        pass
-    pm = j.get('pagination') if isinstance(j, dict) else None
-    if isinstance(pm, dict) and ('has_more' in pm):
-        return pg + 1 if pm.get('has_more') else pg
-    if isinstance(j, dict):
-        # 有的站把 pageCount 放在最外层（323433ssdfd 的 filter/vod）。
-        # 但它这个字段只按"当次请求"算（total 24 / pageCount 1），照抄就只剩
-        # 一页；这页塞满了就至少还有下一页，按满页往前放一格。
-        for k in ('pageCount', 'page_count', 'pagecount', 'pages'):
-            if isinstance(j.get(k), int) and j.get(k) > 0:
-                _pc = j[k]
-                if _pc <= pg and n >= PAGE_LIMIT:
-                    return pg + 1
-                return _pc
-        for k in ('total', 'count', 'total_count'):
-            if isinstance(j.get(k), int) and j.get(k) > 0:
-                return (j[k] + max(1, n) - 1) // max(1, n)
-    return pg + 1 if n >= PAGE_LIMIT else pg
-
-
-def _fill_episodes(v, vid):
-    """详情内嵌剧集不全时补页：/catalog/{id}/episodes?limit=48&offset=N 一直拉到没有。
-
-    长剧（几十上百集）详情只内嵌前 N 集，不补齐后面几集的 token 全是空的。
-    """
-    if not PATH_EPISODES or not vid:
-        return v
-    eps = v.get('episodes') or v.get('playlist') or []
-    if not isinstance(eps, list):
-        return v
-    try:
-        total = int(v.get('episode_count') or v.get('total_episode_count') or 0)
-    except Exception:
-        total = 0
-    if not total or total <= len(eps):
-        return v
-    out = list(eps)
-    off = len(out)
-    for _ in range(20):
-        u = _url(PATH_EPISODES, id=vid)
-        u += ('&' if '?' in u else '?') + 'limit=%d&offset=%d' % (EPISODES_LIMIT, off)
-        try:
-            j = _json(u)
-        except Exception:
-            break
-        more = None
-        for k in ('episodes', 'list', 'items'):
-            if isinstance(j.get(k), list):
-                more = j[k]
-                break
-        if not isinstance(more, list) or not more:
-            break
-        out.extend(more)
-        pgm = j.get('episode_pagination') or j.get('pagination') or {}
-        if isinstance(pgm, dict) and pgm.get('has_more') is False:
-            break
-        off += len(more)
-    v['episodes'] = out
-    return v
-
-
-_SESS = []
-
-
-def _sess():
-    """全局复用一个 requests.Session：每个请求都新建连接的话，
-    https 站每次都要重做 TCP+TLS 握手，一页下来就是几百毫秒。"""
-    if _SESS:
-        return _SESS[0]
-    sess = None
-    try:
-        import requests
-        sess = requests.Session()
-        sess.verify = False
-    except Exception:
-        sess = None
-    _SESS.append(sess)
-    return sess
-
-
-_CUR = []
-
-
-def _host():
-    """直接用 HOSTS[0]，不为"探活"多发一个请求（省一个来回）。"""
-    if _CUR:
-        return _CUR[0]
-    _CUR.append(HOSTS[0] if HOSTS else '')
-    return _CUR[0]
-
-
-def _clean(s):
-    return re.sub(r'<[^>]+>', '', str(s or '')).strip()
-
-
-def _vod(v, full=False):
-    _outer = v
-    v = _unwrap(v)
-    # id 常留在外层（variant_id），下钻后取不到就往回找一次
-    _vid = _pick(v, FIELD.get('id'), '') or _pick(_outer, FIELD.get('id'), '')
-    d = {
-        'vod_id': str(_vid),
-        'vod_name': _pick(v, FIELD.get('name'), ''),
-        'vod_pic': _pick(v, FIELD.get('pic'), ''),
-        'vod_remarks': _pick(v, FIELD.get('remarks'), ''),
-        'vod_year': str(_pick(v, FIELD.get('year'), '')),
-        'vod_area': _pick(v, FIELD.get('area'), ''),
-    }
-    if full:
-        d['vod_content'] = _clean(_pick(v, FIELD.get('content'), ''))
-        d['vod_actor'] = _pick(v, FIELD.get('actor'), '')
-        pf = _pick(v, FIELD.get('play_from'), '')
-        pu = _pick(v, FIELD.get('play_url'), '')
-        if not pu:
-            try:
-                v = _fill_episodes(v, str(_pick(v, FIELD.get('id'), '')))
-            except Exception:
-                pass
-            _ml = _multi_lines(v.get('episodes') or v.get('playlist') or [])
-            if _ml:
-                pf, pu = _ml
-            else:
-                _pf2, _pu2 = _play_of(v)
-                pf = pf or _pf2
-                pu = pu or _pu2
-        d['vod_play_from'] = pf
-        d['vod_play_url'] = pu
-    return d
-
-
-def _ep_url(ep):
-    for k in ('url', 'token', 'link', 'play_url', 'src', 'file', 'video_url'):
-        v = ep.get(k)
-        if v:
-            return str(v)
-    return ''
-
-
-def _ep_name(ep, i=0):
-    for k in ('name', 'title', 'display_name', 'episode_name'):
-        if ep.get(k):
-            return str(ep[k])
-    n = ep.get('number')
-    return ('第%s集' % n) if n not in (None, '') else ('第%d集' % (i + 1))
-
-
-def _seg_of(eps):
-    parts = []
-    for i, e in enumerate(eps):
-        u = _ep_url(e)
-        if u:
-            parts.append('%s$%s' % (_ep_name(e, i), u))
-    return '#'.join(parts)
-
-
-def _play_of(v):
-    """没配 play_url 时的兜底：从 lines / episodes / playlist 拼出 TVBox 的两列。
-
-    真站（dongpian17 这类）详情返回的是 lines[].episodes[].token，不是苹果CMS的
-    vod_play_url 字符串，拼一下才能被影视仓认。
-    """
-    froms, urls = [], []
-    lines = v.get('lines') or v.get('play_lines') or v.get('line_list') or []
-    if isinstance(lines, dict):
-        lines = [lines]
-    if isinstance(lines, list):
-        for ln in lines:
-            if not isinstance(ln, dict):
-                continue
-            eps = ln.get('episodes') or ln.get('list') or ln.get('items') or []
-            if not isinstance(eps, list) or not eps:
-                continue
-            seg = _seg_of([e for e in eps if isinstance(e, dict)])
-            if seg:
-                froms.append(str(ln.get('name') or ln.get('label')
-                                 or ln.get('title') or '线路%d' % (len(froms) + 1)))
-                urls.append(seg)
-    if not froms:
-        eps = (v.get('episodes') or v.get('playlist') or v.get('sources')
-               or v.get('videos') or v.get('play_list') or [])
-        if isinstance(eps, dict):
-            eps = [x for x in eps.values() if isinstance(x, dict)] or []
-        if isinstance(eps, list) and eps:
-            seg = _seg_of([e for e in eps if isinstance(e, dict)])
-            if seg:
-                froms, urls = ['线路'], [seg]
-    return '$$$'.join(froms), '$$$'.join(urls)
-
-
-
-def _ext_q(ext):
-    """壳端选中的筛选项拼成 query。空 extend 返回空串，等于老行为不变。
-
-    这类站的筛选就是普通 query（genre=喜剧&area=大陆），不像苹果CMS 那样把
-    条件塞进路径段。以前 categoryContent 只看 window，extend 里的条件一条都
-    没发出去 —— UI 上有下拉、点了没反应，就是这里。
-    """
-    if not isinstance(ext, dict):
-        return ''
-    out = []
-    for k, v in sorted(ext.items()):
-        if v in (None, ''):
-            continue
-        k = str(k)
-        if k in ('window', 'page', 'off', 'lim', 'pg'):   # 模板自己用的键，别带到接口上
-            continue
-        out.append('%s=%s' % (urllib.parse.quote(k), urllib.parse.quote(str(v))))
-    return ('&' + '&'.join(out)) if out else ''
-
-
-def _url(path, **kw):
-    p = path
-    for k, v in kw.items():
-        p = p.replace('{%s}' % k, urllib.parse.quote(str(v)))
-    return _host() + API + p
-
-
-def _merge_q(u, extra):
-    """把筛选条件并到 URL 上，同名的以筛选为准。
-
-    路径模板里常写死一个默认值（sort=heat_desc）。不剔掉就变成
-    `?sort=heat_desc&...&sort=updated_desc`，服务端取哪个全看实现 ——
-    用户在下拉里选"最新"却没反应，就是这么来的。
-    """
-    if not extra:
-        return u
-    base, _, q = u.partition('?')
-    ek = set(e.split('=', 1)[0] for e in extra.lstrip('&').split('&') if e)
-    keep = [seg for seg in (q or '').split('&')
-            if seg and seg.split('=', 1)[0] not in ek]
-    return base + '?' + '&'.join(keep + [extra.lstrip('&')])
-
-
-def _search_url(key, pg):
-    """搜索结果的分页：路径里没写 {pg} 就自己补 page/limit。
-
-    以前搜索只带 q，结果只有第一页，等于搜不到老片。
-    """
-    # {off}/{lim} 也一起给：offset 分页的站没有这两个就永远只回第一页
-    _lim = PAGE_LIMIT
-    try:
-        _pg = int(pg or 1)
-    except Exception:
-        _pg = 1
-    u = _url(PATH_SEARCH, key=key, pg=pg,
-             off=max(0, (_pg - 1) * _lim), lim=_lim)
-    if '{pg}' not in PATH_SEARCH:
-        u += ('&' if '?' in u else '?') + 'page=%d&limit=%d' % (_pg, _lim)
-    return u
-
-
-def _play_two_step(raw, flag=''):
-    """两段式换票：token → 线路表 → ticket → 真实地址。
-
-    dongpian 的形状：GET /v1/playback/resolve/{token}?view=compact
-    拿到 33 条 line_options（url 是 resolve://<ticket>），
-    再 POST /v1/playback/resolve-line?view=compact {"ticket": ...}
-    换出 mp4/m3u8。选线顺序：详情指定的 id → selected → 官方 → 其余。
-    """
-    token, line_id = str(raw or ''), ''
-    if PLAY_LINE_SEP and PLAY_LINE_SEP in token:
-        token, line_id = token.split(PLAY_LINE_SEP, 1)
-    try:
-        j = _json(_url(PLAY_RESOLVE, token=token) + PLAY_RESOLVE_Q)
-    except Exception:
-        return ''
-    lines = _dig(j, PLAY_LINES_KEY)
-    if not isinstance(lines, list) or not lines:
-        lines = _find_list(j)
-    if not lines:
-        return ''
-    order = []
-    if line_id:
-        for ln in lines:
-            if isinstance(ln, dict) and str(ln.get('id') or '') == str(line_id):
-                order.append(ln)
-    order += [x for x in lines if isinstance(x, dict) and x.get('selected')]
-    order += [x for x in lines if isinstance(x, dict)]
-    direct, tickets = [], []
-    for ln in order:
-        url = str(ln.get('url') or '')
-        need = bool(ln.get('resolve_required'))
-        if url.startswith('http') and not need:
-            direct.append(url)
-            continue
-        if not PLAY_LINE_API:
-            if url.startswith('http'):
-                direct.append(url)
-            continue
-        tk = ''
-        if PLAY_TICKET and url.startswith(PLAY_TICKET):
-            tk = url[len(PLAY_TICKET):]
-        elif url.startswith('resolve://'):
-            tk = url.split('://', 1)[1]
-        if tk and tk not in tickets:
-            tickets.append(tk)
-    if direct:
-        return direct[0]
-    tickets = tickets[:10]
-
-    def _one(tk):
-        for _att in (0, 1):
-            try:
-                d2 = _post_json(_host() + API + PLAY_LINE_API + PLAY_LINE_Q,
-                                {'ticket': tk})
-            except Exception:
-                return ''
-            if _att == 0 and str(d2.get('code') or '') == 'playback_user_session_required':
-                # 官方线路要先有会话：开一次游客会话，带上 cookie 再换一次
-                if _guest():
-                    continue
-            u2 = str((_dig(d2, PLAY_LINE_KEY) or {}).get('url') or '')
-            return u2 if u2.startswith('http') else ''
-        return ''
-
-    if not tickets:
-        return ''
-    if len(tickets) == 1:
-        return _one(tickets[0])
-    # 并发送票：33 条线路里官方线可能 503，逐条等要 20 秒以上，先到的先用
-    try:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        ex = ThreadPoolExecutor(max_workers=4)
-        try:
-            futs = [ex.submit(_one, tk) for tk in tickets]
-            for f in as_completed(futs, timeout=TIMEOUT + 2):
-                try:
-                    u = f.result()
-                except Exception:
-                    u = ''
-                if u:
-                    try:
-                        ex.shutdown(wait=False, cancel_futures=True)
-                    except TypeError:
-                        ex.shutdown(wait=False)
-                    return u
-        finally:
-            try:
-                ex.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                ex.shutdown(wait=False)
-    except Exception:
-        pass
-    for tk in tickets:          # 并发没拿到（老 Python / 全失败）：退回顺序
-        u = _one(tk)
-        if u:
-            return u
-    return ''
-
-
-def _nest_cats(j):
-    """首页把"分类和片单套在一起"的形态：data.categories[].videos。
-
-    这类 web 接口一次就回 {"data":{"categories":[{"type_id":1,
-    "type_name":"电影","videos":[…]}, …]}}：分类在 data.categories，片单在
-    每个分类的 videos 里。不单独认这个形状，homeContent 就只能捡到第一个
-    分类的几条片子、分类列表空着（影视仓首页一片空白）。
-    返回 (分类列表, 片单)。
-    """
-    d = j.get('data') if isinstance(j, dict) else None
-    if not isinstance(d, dict):
-        return [], []
-    for v in d.values():
-        if not (isinstance(v, list) and v and isinstance(v[0], dict)):
-            continue
-        c0 = v[0]
-        if not ('type_id' in c0 or 'type_name' in c0):
-            continue
-        if not any(isinstance(x, list) and x for x in c0.values()):
-            continue
-        cls, vods = [], []
-        for c in v:
-            if not isinstance(c, dict):
-                continue
-            tid = c.get('type_id')
-            if tid in (None, ''):
-                tid = c.get('type_en') or ''
-            nm = c.get('type_name') or c.get('name') or ''
-            if str(tid) and nm:
-                cls.append((str(tid), str(nm)))
-            for x in c.values():
-                if isinstance(x, list) and x and _looks_vod(x[0]):
-                    vods.extend(x)
-        return cls, vods
-    return [], []
-
-
-class Spider(object):
     def __init__(self):
-        self.extend = ''
-
-    def init(self, extend=''):
-        self.extend = extend or ''
-
-    def getName(self):
-        return NAME
-
-    def homeContent(self, filter=False):
-        cls = [{'type_id': str(t), 'type_name': n} for t, n in CLASSES]
-        _nest = []
-        if not cls:
-            j = _json(_url(PATH_LIST, tid=1, pg=1, off=0, lim=PAGE_LIMIT))
-            raw = _dig(j, KEY_CLASS) or []
-            cls = [{'type_id': str(_pick(c, 'type_id', '')),
-                    'type_name': _pick(c, 'type_name', '')} for c in raw]
-            if not cls:
-                _nc, _nest = _nest_cats(j)
-                cls = [{'type_id': t, 'type_name': n} for t, n in _nc]
-        out = {'class': cls}
-        # 壳不一定用 filter=True 调 homeContent（有的只调 homeContent()）：
-        # 只在 filter 时给的话界面里连筛选条都不出现。这里是纯内存拼装，零开销。
-        out['filters'] = {}
-        if FILTERS_TID:                     # 每个分类各自的筛选行（形状不一样时必须用它）
-            for c in cls:
-                g = FILTERS_TID.get(c['type_id']) or []
-                if g:
-                    out['filters'][c['type_id']] = [dict(f) for f in g]
-        if FILTERS:                         # 榜单/地区这类，壳端渲染成下拉
-            for c in cls:
-                if out['filters'].get(c['type_id']):
-                    continue
-                out['filters'][c['type_id']] = [dict(f) for f in FILTERS]
-        # 首页推荐：真拉一页，打开就有内容。取不到就空着，不影响分类
         try:
-            _l = [_vod(x) for x in (_nest or [])][:PAGE_LIMIT]
-            if not _l:
-                _tid = cls[0]['type_id'] if cls else ''
-                _l = [_vod(x) for x in _items(
-                    _json(_url(PATH_LIST, tid=_tid, pg=1,
-                               window=FILTER_DEFAULT, off=0, lim=PAGE_LIMIT)))]
-            if _l:
-                out['list'] = _l
+            super().__init__()
         except Exception:
             pass
-        return out
+        self.host = "https://dongpian20.com"
+        self.name = "懂片帝"
+        self.ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+        self.session = requests.Session()
+        self.account = ""
+        self.password = ""
+        self.cookie_str = ""
+        self._logged_in = False
 
-    def homeVideoContent(self):
+    def init(self, extend=""):
         try:
-            return {'list': self.homeContent(False).get('list') or []}
+            super().init(extend)
         except Exception:
-            return {'list': []}
+            pass
+        try:
+            if not extend:
+                extend = getattr(self, 'extend', '')
+            if isinstance(extend, str):
+                try:
+                    ext = json.loads(extend) if extend.strip() else {}
+                except Exception:
+                    ext = {}
+            elif isinstance(extend, dict):
+                ext = extend
+            else:
+                ext = {}
+            self.host = ext.get("host", self.host).rstrip("/")
+            self.name = ext.get("name", self.name)
+            self.ua = ext.get("ua", self.ua)
+            # 账号配置：官方线路需登录播放，支持 account/password 或直接给 cookie
+            self.account = ext.get("account", self.account)
+            self.password = ext.get("password", self.password)
+            self.cookie_str = ext.get("cookie", self.cookie_str)
+            if self.cookie_str:
+                self._apply_cookie(self.cookie_str)
+                self._logged_in = True
+            print("懂片帝 init: host={}, name={}".format(self.host, self.name))
+        except Exception as e:
+            print("懂片帝 init error: {}".format(e))
 
-    def categoryContent(self, tid, pg, filter, extend):
+    # ================= 登录会话 =================
+
+    def _apply_cookie(self, cookie_str):
         try:
-            pg = int(pg or 1)
-        except Exception:
-            pg = 1
-        _win = ''
-        if isinstance(extend, dict):
-            _win = str(extend.get('window') or '')
-        # 分页三件套：{pg} 页码、{off} 偏移、{lim} 每页条数。
-        # 有的站（zhaoju4 这类 REST）只认 offset+limit，page 反而可以不看；
-        # 筛选条件走 _ext_q 拼到 query 上，不然下拉选了也不发出去
-        _lim = PAGE_LIMIT
-        u = _url(PATH_LIST, tid=tid, pg=pg, window=_win or FILTER_DEFAULT,
-                 off=max(0, (pg - 1) * _lim), lim=_lim)
-        u = _merge_q(u, _ext_q(extend))
-        j = _json(u)
-        items = _items(j)
+            for kv in cookie_str.split(";"):
+                kv = kv.strip()
+                if "=" in kv:
+                    k, v = kv.split("=", 1)
+                    self.session.cookies.set(k.strip(), v.strip())
+        except Exception as e:
+            print("懂片帝 apply cookie error: {}".format(e))
+
+    def _login(self):
+        """账号密码登录，成功后会话cookie保存在 session 中"""
+        if not self.account or not self.password:
+            return False
+        try:
+            path = "/v1/users/password/login"
+            headers = self._headers("POST", path, "")
+            headers["Content-Type"] = "application/json"
+            resp = self.session.post(self.host + path, headers=headers,
+                                     json={"account": self.account, "password": self.password},
+                                     timeout=15, verify=False)
+            data = json.loads(resp.text)
+            if resp.status_code == 200 and not data.get("error"):
+                self._logged_in = True
+                print("懂片帝 login ok: {}".format(self.account))
+                return True
+            print("懂片帝 login fail: {}".format(resp.text[:200]))
+        except Exception as e:
+            print("懂片帝 login error: {}".format(e))
+        return False
+
+    def _anonymous_login(self):
+        """注册匿名(游客)会话：POST /v1/users/anonymous，服务端种 ai_movie_session cookie。
+        官方线路按游客账号配额计费，有游客会话即可免登录播放。"""
+        try:
+            import uuid
+            path = "/v1/users/anonymous"
+            headers = self._headers("POST", path, "")
+            headers["Content-Type"] = "application/json"
+            anon_id = "web_{}".format(uuid.uuid4())
+            resp = self.session.post(self.host + path, headers=headers,
+                                     json={"anonymous_id": anon_id},
+                                     timeout=15, verify=False)
+            if resp.status_code in (200, 201):
+                self._logged_in = True
+                print("懂片帝 anonymous session ok: {}".format(anon_id))
+                return True
+            print("懂片帝 anonymous fail: {} {}".format(resp.status_code, resp.text[:200]))
+        except Exception as e:
+            print("懂片帝 anonymous error: {}".format(e))
+        return False
+
+    def _ensure_login(self):
+        if self._logged_in:
+            return True
+        # 优先账号密码登录（配额更高），否则注册匿名游客会话
+        if self.account and self.password:
+            return self._login()
+        return self._anonymous_login()
+
+    # ================= 签名请求 =================
+
+    def _headers(self, method, path, search):
+        ts = str(int(time.time() * 1000))
+        nonce = os.urandom(16).hex()
+        msg = "{}\n{}{}\n{}\n{}".format(method, path, search, ts, nonce)
+        sign = hmac.new(self.SIGN_KEY.encode(), msg.encode(), hashlib.sha256).hexdigest()
         return {
-            'page': pg,
-            'pagecount': _pagecount(j, pg, len(items)),
-            'limit': len(items),
-            'total': len(items),
-            'list': [_vod(x) for x in items],
+            "User-Agent": self.ua,
+            "Accept": "application/json",
+            "x-ai-movie-client-name": "movie-search-frontend",
+            "x-ai-movie-client-version": "1.0.0",
+            "x-ai-movie-build-version": "dongpiandi-v2026.10.04.1-episode-resume-efd9a7f2e87e-web",
+            "x-ai-movie-protocol-version": "2026-07-05.library-v2.playback-v1",
+            "x-ai-movie-timestamp": ts,
+            "x-ai-movie-nonce": nonce,
+            "x-ai-movie-signature": sign,
         }
 
-    def searchContent(self, key, quick, pg='1'):
+    def _get(self, path, search=""):
         try:
-            pg = int(pg or 1)
+            resp = self.session.get(self.host + path + search,
+                                    headers=self._headers("GET", path, search),
+                                    timeout=15, verify=False)
+            return json.loads(resp.text)
+        except Exception as e:
+            print("懂片帝 _get error {}: {}".format(path, e))
+            return {}
+
+    def _post(self, path, search, body):
+        try:
+            headers = self._headers("POST", path, search)
+            headers["Content-Type"] = "application/json"
+            resp = self.session.post(self.host + path + search, headers=headers,
+                                     json=body, timeout=15, verify=False)
+            return json.loads(resp.text)
+        except Exception as e:
+            print("懂片帝 _post error {}: {}".format(path, e))
+            return {}
+
+    def _resolve_line(self, ticket, retried=False):
+        """resolve-line 二次解析，遇登录要求时自动登录重试一次"""
+        d2 = self._post("/v1/playback/resolve-line", "?view=compact", {"ticket": ticket})
+        if d2.get("code") == "playback_user_session_required" and not retried:
+            if self._ensure_login():
+                d2 = self._post("/v1/playback/resolve-line", "?view=compact", {"ticket": ticket})
+        return d2.get("line", {}) or {}
+
+    # ================= TVBox 接口 =================
+
+    def homeContent(self, filter):
+        classes = []
+        for tid, tname in self.KINDS:
+            classes.append({"type_id": tid, "type_name": tname})
+
+        filters = {}
+        if filter:
+            window_values = [{"n": n, "v": v} for v, n in self.WINDOWS]
+            for tid, _ in self.KINDS:
+                filters[tid] = [{
+                    "key": "window",
+                    "name": "榜单",
+                    "value": window_values,
+                }]
+        return {"class": classes, "filters": filters}
+
+    def homeVideoContent(self):
+        # 首页推荐：大家都在看（日榜快照）
+        data = self._get("/v1/feed/home", "?scope=public&mode=preview&sections=3&cards=12")
+        videos = []
+        for sec in data.get("sections", []):
+            if sec.get("id") == "feed_sec_everyone_watching" or sec.get("type") == "trend":
+                for card in sec.get("cards", []):
+                    videos.append(self._parse_card(card))
+                break
+        if not videos:
+            for sec in data.get("sections", []):
+                for card in sec.get("cards", []):
+                    videos.append(self._parse_card(card))
+                if videos:
+                    break
+        return {"list": videos}
+
+    def categoryContent(self, tid, pg, filter, extend):
+        window = "day"
+        if extend and extend.get("window"):
+            window = extend["window"]
+
+        search = "?sort=trending&window={}&page={}&limit=20".format(window, pg)
+        if tid and tid != "all":
+            search += "&kind=" + tid
+
+        data = self._get("/v1/browse/catalog", search)
+
+        videos = []
+        for card in data.get("cards", []):
+            videos.append(self._parse_card(card))
+
+        pagination = data.get("pagination", {}) or {}
+        has_more = bool(pagination.get("has_more"))
+        try:
+            page = int(pg)
         except Exception:
-            pg = 1
-        j = _json(_search_url(key, pg))
-        items = _items(j)
-        if not items and pg == 1 and '{pg}' not in PATH_SEARCH:
-            # 有的站带了 page/limit 就 0 条：退回"只带关键字"再问一次
-            items = _items(_json(_url(PATH_SEARCH, key=key, pg=1)))
-        return {'list': [_vod(x) for x in items], 'page': pg}
+            page = 1
+        pagecount = page + 1 if has_more else page
+
+        return {
+            "page": page,
+            "pagecount": pagecount,
+            "limit": 20,
+            "total": pagecount * 20,
+            "list": videos,
+        }
 
     def detailContent(self, ids):
-        vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
-        j = _json(_url(PATH_DETAIL, id=vid))
-        one = _one(j)
-        if not one:
-            return {'list': []}
-        return {'list': [_vod(one, full=True)]}
+        vid = ids[0] if isinstance(ids, list) else ids
+        data = self._get("/v1/catalog/" + vid)
+        card = data.get("card", data) if isinstance(data, dict) else {}
 
-    def playerContent(self, flag, id, vipFlags=None):
-        u = str(id or '')
-        if u.startswith('http') and re.search(r'\.(m3u8|mp4|flv)(\?|$)', u, re.I):
-            return {'parse': 0, 'url': u, 'header': _headers()}
-        if PLAY_RESOLVE:
-            got = _play_two_step(u, flag)
-            if got:
-                return {'parse': 0, 'url': got, 'header': _headers()}
-        _pw = _parse_wrap(u)
-        if _pw:
-            return _pw
-        return {'parse': 1, 'url': u, 'jx': 1, 'header': _headers()}
+        episodes = card.get("episodes") or []
+        # 详情内嵌剧集不全时，走剧集分页接口补齐
+        episode_count = card.get("episode_count") or len(episodes)
+        if episode_count > len(episodes):
+            episodes = self._fetch_all_episodes(vid, episodes)
 
+        play_urls = []
+        for ep in episodes:
+            title = ep.get("title") or ep.get("display_name") or "第{}集".format(ep.get("number", ""))
+            token = ep.get("token", "")
+            if token:
+                play_urls.append("{}${}".format(title, token))
 
-if __name__ == '__main__':
-    s = Spider()
-    s.init('')
-    print('name  :', s.getName())
-    print('home  :', len(s.homeContent(False).get('class') or []), '个分类')
-    if CLASSES:
-        # 分类 id 不一定是数字（这类站常是 movie/series 这种字符串），写死 1
-        # 会拿到 0 条；而且第一个分类也未必可用（dongpian20 的 kind=all 是 400），
-        # 所以挨个试前几个，哪个有数据就用哪个
-        _l = []
-        for _c in CLASSES[:3]:
-            try:
-                _l = s.categoryContent(_c[0], 1, False, {}).get('list') or []
-            except Exception:
-                _l = []
-            if _l:
-                print('cat   :', len(_l), '条  (分类 %s)' % _c[0])
-                break
+        vod = self._parse_card(card)
+        vod["vod_id"] = vid
+
+        # 用第1集 token 拉取线路列表，把官方线路写到播放来源，可切换播放
+        lines = []
+        if episodes:
+            first_token = episodes[0].get("token", "")
+            if first_token:
+                rdata = self._get("/v1/playback/resolve/" + first_token, "?view=compact")
+                lines = rdata.get("line_options", []) or []
+        # 只保留官方线路，屏蔽普通资源站线路
+        lines = [ln for ln in lines if self._is_official_line(ln)]
+        # 4K线路排到最前面（稳定排序，其余保持接口返回顺序）
+        lines.sort(key=lambda ln: 0 if "4K" in (ln.get("label") or "").upper() else 1)
+
+        if lines and play_urls:
+            froms = []
+            urls_per_line = []
+            used_names = {}
+            for ln in lines:
+                line_id = ln.get("id", "")
+                if not line_id:
+                    continue
+                label = ln.get("label") or ln.get("play_from") or ln.get("provider_id") or "线路"
+                label = self._short_line_name(label)
+                # 同名线路去重（加序号）
+                if label in used_names:
+                    used_names[label] += 1
+                    label = "{}{}".format(label, used_names[label])
+                else:
+                    used_names[label] = 1
+                froms.append(label)
+                eps_urls = []
+                for pu in play_urls:
+                    title, token = pu.split("$", 1)
+                    eps_urls.append("{}${}@@{}".format(title, token, line_id))
+                urls_per_line.append("#".join(eps_urls))
+            if froms:
+                vod["vod_play_from"] = "$$$".join(froms)
+                vod["vod_play_url"] = "$$$".join(urls_per_line)
+            else:
+                vod["vod_play_from"] = self.name
+                vod["vod_play_url"] = "#".join(play_urls)
         else:
-            print('cat   : 0 条')
-        if _l:
-            # 直接把名字/封面打出来：字段映射错了这里一眼就看见，不用等进影视仓
-            print('   首条:', _l[0].get('vod_name') or '(名字空!字段映射不对)',
-                  '|', str(_l[0].get('vod_pic') or '(封面空!)')[:48])
-    print('search:', len(s.searchContent('爱', False, 1).get('list') or []), '条')
+            vod["vod_play_from"] = self.name
+            vod["vod_play_url"] = "#".join(play_urls)
+        return {"list": [vod]}
+
+    def searchContent(self, key, quick):
+        try:
+            from urllib.parse import quote
+            q = quote(key)
+        except Exception:
+            q = key
+        data = self._get("/v1/browse/catalog", "?q={}&page=1&limit=20".format(q))
+        videos = []
+        for card in data.get("cards", []):
+            videos.append(self._parse_card(card))
+        return {"list": videos}
+
+    def playerContent(self, flag, id, vipFlags):
+        token = id
+        line_id = ""
+        # 详情页写入的格式：token@@线路ID（用于切换播放来源）
+        if "@@" in id:
+            token, line_id = id.split("@@", 1)
+
+        data = self._get("/v1/playback/resolve/" + token, "?view=compact")
+        lines = data.get("line_options", []) or []
+
+        play_url = ""
+        url_kind = ""
+
+        # 指定线路：按 line_id（或 flag 匹配 label）精确选中
+        target = None
+        if line_id:
+            for ln in lines:
+                if ln.get("id") == line_id:
+                    target = ln
+                    break
+        if target is None and flag and flag != self.name:
+            for ln in lines:
+                if (ln.get("label") or "") == flag or (ln.get("play_from") or "") == flag \
+                        or self._short_line_name(ln.get("label") or "") == flag:
+                    target = ln
+                    break
+
+        if target is not None:
+            if target.get("url_kind") == "m3u8" and not target.get("resolve_required") and target.get("url"):
+                play_url = target["url"]
+                url_kind = "m3u8"
+            else:
+                ticket = (target.get("url") or "").replace("resolve://", "")
+                if ticket:
+                    line = self._resolve_line(ticket)
+                    if line.get("url"):
+                        play_url = line["url"]
+                        url_kind = line.get("url_kind", "")
+
+        # 回退候选：官方线路优先，全部失败才轮到普通线路（保证能播）
+        official_lines = [ln for ln in lines if self._is_official_line(ln)]
+        fallback_lines = official_lines + [ln for ln in lines if ln not in official_lines]
+
+        # 未指定线路或指定线路失败：先试官方线路 resolve-line 二次解析
+        if not play_url:
+            candidates = [ln for ln in fallback_lines if ln.get("selected")] or fallback_lines
+            for ln in candidates:
+                ticket = (ln.get("url") or "").replace("resolve://", "")
+                if not ticket:
+                    continue
+                line = self._resolve_line(ticket)
+                if line.get("url"):
+                    play_url = line["url"]
+                    url_kind = line.get("url_kind", "")
+                    break
+
+        # 最后兜底：免解析的 m3u8 直链线路（普通线路，按返回顺序）
+        if not play_url:
+            for ln in fallback_lines:
+                if ln.get("url_kind") == "m3u8" and not ln.get("resolve_required") and ln.get("url"):
+                    play_url = ln["url"]
+                    url_kind = "m3u8"
+                    break
+
+        return {
+            "parse": 0,
+            "playUrl": "",
+            "url": play_url,
+            "header": {"User-Agent": self.ua},
+        }
+
+    # ↓↓↓ TVBox 框架 base.spider 抽象方法必须实现，缺失会导致实例化失败 ↓↓↓
+    def getName(self):
+        return self.name
+
+    def localProxy(self, param):
+        pass
+
+    def isVideoFormat(self, url):
+        pass
+
+    def manualVideoCheck(self):
+        pass
+
+    def destroy(self):
+        pass
+
+    # ================= 工具方法 =================
+
+    def _short_line_name(self, label):
+        """线路显示名简化：'1080P-官方Z · 普通话' -> '官方Z'；
+        含4K的保留4K前缀以区分（'4K海外-官方C' -> '4K官方C'）；其他原样返回"""
+        if "官方" in label:
+            base = label.split("·")[0].strip()
+            for seg in reversed(base.split("-")):
+                if "官方" in seg:
+                    name = seg.strip()
+                    if "4K" in base.upper() and not name.upper().startswith("4K"):
+                        name = "4K" + name
+                    return name
+        return label
+
+    def _is_official_line(self, ln):
+        """官方线路：label含"官方"，或 provider_id 为 official-*/bytevod-*"""
+        label = ln.get("label") or ""
+        provider = (ln.get("provider_id") or "").lower()
+        if "官方" in label:
+            return True
+        if provider.startswith("official") or provider.startswith("bytevod"):
+            return True
+        return False
+
+    def _fetch_all_episodes(self, vid, inline_eps):
+        episodes = list(inline_eps)
+        try:
+            offset = len(episodes)
+            while True:
+                data = self._get("/v1/catalog/{}/episodes".format(vid),
+                                 "?limit=48&offset={}".format(offset))
+                eps = data.get("episodes", []) or []
+                if not eps:
+                    break
+                episodes.extend(eps)
+                page_info = data.get("episode_pagination", {}) or {}
+                if not page_info.get("has_more"):
+                    break
+                offset += len(eps)
+        except Exception as e:
+            print("懂片帝 fetch episodes error: {}".format(e))
+        return episodes
+
+    def _parse_card(self, card):
+        remarks = card.get("remarks", "") or ""
+        heat = card.get("heat_value")
+        return {
+            "vod_id": str(card.get("id", "")),
+            "vod_name": card.get("title", "") or card.get("normalized_title", ""),
+            "vod_pic": card.get("poster_url", "") or card.get("backdrop_url", ""),
+            "vod_remarks": remarks,
+            "vod_year": str(card.get("year", "") or ""),
+            "vod_area": card.get("area", "") or "",
+            "vod_director": "、".join(card.get("directors", []) or []),
+            "vod_actor": "、".join(card.get("actors", []) or []),
+            "vod_content": card.get("content", "") or card.get("description", "") or card.get("blurb", ""),
+        }
