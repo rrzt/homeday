@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-# cmsyun2.qijiyun.vip · 苹果CMS 采集接口源
-# 由 tvtool 生成于 2026-12-16 22:36   站点：http://cmsyun2.qijiyun.vip
+# 8.134.205.252:39466 · 苹果CMS 采集接口源
+# 由 tvtool 生成于 2026-12-16 22:45   站点：http://8.134.205.252:39466
 #
 # 改站点只需动 HOSTS / API 两个常量；换线路只改 HOSTS 列表。
 # USE_REQUESTS=True 走 requests（影视仓一般都带），装不上会自动退回 urllib。
@@ -37,27 +37,32 @@ def _ssl_ctx():
 
 
 HOSTS = [
-    'http://cmsyun2.qijiyun.vip',
+    'http://8.134.205.252:39466',
 ]
-API = '/api.php/provide/vod/'
+API = '/pz/sx4k.php'
 UA = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36'
-REFERER = 'http://cmsyun2.qijiyun.vip/'
+REFERER = 'http://8.134.205.252:39466/'
 COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 8
-NAME = 'cmsyun2.qijiyun.vip'
+NAME = '8.134.205.252:39466'
 
 # server：接口支持 ?t=分类&pg=页码
 # local ：接口忽略 t/pg，一次吐全量，这里自己切页
 MODE = 'server'
 # 按分类取列表时用哪个 ac：detail（多数苹果CMS）/ list（少数站）
-LIST_AC = 'detail'
+LIST_AC = 'list'
 PAGE = 20
 
 CLASSES = [
-    (1, '体验新4k-❤️国漫—试玩'),
-    (20, '体验新4k-❤️电影—试玩'),
-    (21, '体验新4k-❤️剧集❤️—试玩'),
+    (1, '4K新电影'),
+    (2, '新电视剧4K'),
+    (3, '4K国漫'),
+    (20, '老电影4K'),
+    (23, '老剧4K'),
+    (22, '邵氏4K'),
+    (24, '微短剧'),
+    (25, '教育学习'),
 ]
 
 # 生成时注入的静态筛选（没有就是空列表）。app 族站点留空即可：
