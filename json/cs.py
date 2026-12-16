@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-16 15:42】由 D 档向导生成于 2026-12-16 15:41
+# 【已验证 · s8 五项全通 100 分 2026-12-16 16:17】由 D 档向导生成于 2026-12-16 16:17
 # 站点：https://dongpian20.com
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 7/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 hmac-sha256 / header / 密钥 8b9a908a…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 15:41   站点：https://dongpian20.com
+# 由 tvtool 生成于 2026-12-16 16:17   站点：https://dongpian20.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -404,7 +404,7 @@ def _line_name(ln):
 _LINES_CACHE = {}     # 集 token → 线路表（同一集重复进详情不再请求）
 
 
-def _multi_lines(eps):
+def _multi_lines(eps, budget=None):
     """整季按"线路"克隆成多列，让影视仓能切线路。
 
     真站详情只给一串 token，线路在 GET PLAY_RESOLVE 的 line_options 里。
@@ -416,6 +416,13 @@ def _multi_lines(eps):
     t0 = _ep_url(eps[0])
     if not t0:
         return None
+    if budget is not None and budget < 1.1:
+        # 时间不够就别硬拉线路表：失败也回不去单列，反而让页面空白
+        return None
+    # 冷启动第一次要握手 1.5 秒，给 1.2 秒必失败；失败就老实回单列 ——
+    # 单列照播（playerContent 自己换票），只是详情页少几个线路 tab。
+    # 网络热了（第二次进、或缓存命中）自然就全出来
+    _to_l = min(TIMEOUT, 3) if budget is None else max(0.8, min(1.2, budget - 0.3))
     j = _LINES_CACHE.get(t0) if len(_LINES_CACHE) < 60 else None
     if j is None:
         for _att in (0, 1):
@@ -424,7 +431,7 @@ def _multi_lines(eps):
             # 拖到 4 秒以上壳端就超时了（实测抖动 0.6~4.3s），所以给短超时，
             # 慢就退回单列 —— 少几个线路 tab 也比详情页空白强
                 j = _json(_url(PLAY_RESOLVE, token=t0) + PLAY_RESOLVE_Q,
-                          timeout=min(TIMEOUT, 3))
+                          timeout=_to_l)
                 if j:
                     break
             except Exception:
@@ -668,7 +675,7 @@ def _pagecount(j, pg, n):
     return pg + 1 if n >= PAGE_LIMIT else pg
 
 
-def _fill_episodes(v, vid):
+def _fill_episodes(v, vid, budget=None):
     """详情内嵌剧集不全时补页：/catalog/{id}/episodes?limit=48&offset=N 一直拉到没有。
 
     长剧（几十上百集）详情只内嵌前 N 集，不补齐后面几集的 token 全是空的。
@@ -686,7 +693,10 @@ def _fill_episodes(v, vid):
         return v
     out = list(eps)
     off = len(out)
+    _t_f = time.time()
     for _ in range(4):      # 上限 4 页：几十集够补，别让一部长剧把详情拖成 20 秒
+        if budget is not None and (budget - (time.time() - _t_f)) < 0.9:
+            break           # 余量不够就带着现有集数先回去
         u = _url(PATH_EPISODES, id=vid)
         u += ('&' if '?' in u else '?') + 'limit=%d&offset=%d' % (EPISODES_LIMIT, off)
         try:
@@ -753,7 +763,7 @@ def _clean(s):
     return re.sub(r'<[^>]+>', '', str(s or '')).strip()
 
 
-def _vod(v, full=False):
+def _vod(v, full=False, budget=None):
     _outer = v
     v = _unwrap(v)
     # id 常留在外层（variant_id），下钻后取不到就往回找一次
@@ -772,15 +782,19 @@ def _vod(v, full=False):
         pf = _pick(v, FIELD.get('play_from'), '')
         pu = _pick(v, FIELD.get('play_url'), '')
         if not pu:
-            try:
-                v = _fill_episodes(v, str(_pick(v, FIELD.get('id'), '')))
-            except Exception:
-                pass
+            # 补页要给长剧翻好几页，没有余量就跳过：详情先能打开最重要
+            if budget is None or budget > 0.9:
+                try:
+                    v = _fill_episodes(v, str(_pick(v, FIELD.get('id'), '')),
+                                       budget=budget)
+                except Exception:
+                    pass
             # 详情阶段默认不去拉线路表：那是一次额外请求，实测抖动 1~4 秒
             # （服务端自己慢），壳端 5 秒就判"没找到数据"，整个详情页空白。
             # 线路在播放时由 _play_two_step 从 line_options 里自己挑官方线换票，
             # 少几个线路 tab，但详情稳定半秒出。想恢复多列把 DETAIL_LINES 改 True。
-            _ml = (_multi_lines(v.get('episodes') or v.get('playlist') or [])
+            _ml = (_multi_lines(v.get('episodes') or v.get('playlist') or [],
+                                budget=budget)
                    if DETAIL_LINES else None)
             if _ml:
                 pf, pu = _ml
@@ -1062,6 +1076,23 @@ class Spider(object):
 
     def init(self, extend=''):
         self.extend = extend or ''
+        # 预热：壳里第一次点详情时，DNS 解析 + TLS 握手常常一次吃掉 1.5~2 秒，
+        # 加上详情本体和线路表就顶到壳端 5 秒判空线上，页面直接全白。
+        # 放到 init 里先把这一步做掉 —— 壳启动本来就慢，这段不占详情的时间预算。
+        # 全程 try：预热失败绝不能影响正常使用。
+        try:
+            import socket
+            _h = (_host() or '').replace('https://', '').replace('http://', '')
+            _h = _h.split('/')[0].split(':')[0]
+            if _h:
+                socket.getaddrinfo(_h, 443)
+        except Exception:
+            pass
+        if USE_REQUESTS:
+            try:
+                _sess()
+            except Exception:
+                pass
 
     def getName(self):
         return NAME
@@ -1167,23 +1198,32 @@ class Spider(object):
     def _detail(self, ids):
         vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
         vid = str(vid or '').strip()
+        _t0 = time.time()
+        # 壳端点详情只等 5 秒左右。补页、拉线路表这些都是"可选的"，剩余时间不够
+        # 就跳过，但片名/集数/单列地址必须先回来 —— 详情页必须能打开
+        _budget = 3.6
         # 详情是整个源里最容易"点进去一片空白"的一步：网络抖一下、服务端限流
         # 一下就返回空，壳里只显示"没找到数据"，看不出是超时还是字段不对。
         # 这里重试一次；还是拿不到就回一条写明原因的记录，壳里直接能看见。
         j = {}
         for _i in (0, 1):
-            # 给短超时：壳端点详情一般只等 5 秒左右，用满 TIMEOUT(8s)
-            # 一次超时就整页空白（实测撞过 9.1 秒）。3 秒拿不到就重试
-            j = _json(_url(PATH_DETAIL, id=vid), timeout=min(TIMEOUT, 3))
+            # 每次 1.8 秒：壳端点详情只等 5 秒左右，冷启动握手就要 1.5 秒。
+            # 两次机会 = 3.6 秒封顶，正好在判空线内；再给更久只会变成"长时间的空白"
+            _left = max(0.8, _budget - (time.time() - _t0))
+            j = _json(_url(PATH_DETAIL, id=vid),
+                      timeout=min(TIMEOUT, 1.8, _left))
             if j:
                 break
+            if (time.time() - _t0) > _budget - 0.8:
+                break
             try:
-                time.sleep(0.3)
+                time.sleep(0.15)
             except Exception:
                 pass
         one = _one(j)
         if one:
-            d = _vod(one, full=True)
+            d = _vod(one, full=True,
+                     budget=max(0.0, _budget - (time.time() - _t0)))
             if d.get('vod_name'):
                 return {'list': [d]}
             return {'list': [_bad(vid, '详情有响应，但取不到片名（字段映射要改）')]}
