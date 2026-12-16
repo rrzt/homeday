@@ -1,4 +1,4 @@
-# 【未验证】由 D 档向导生成于 2026-12-16 21:10
+# 【已验证 · s8 前四项全通 90 分 2026-12-16 21:39】由 D 档向导生成于 2026-12-16 21:39
 # 站点：https://zhaoju4.com
 # [自动] 已把抓包采到的 cookie(366 字符)写进 COOKIE；失效就重跑抓包脚本或重粘 cURL
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 8/5 项
@@ -10,7 +10,7 @@
 #   签名 hmac-sha256 / header / 密钥 8f18c8e4…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 21:10   站点：https://zhaoju4.com
+# 由 tvtool 生成于 2026-12-16 21:39   站点：https://zhaoju4.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -76,7 +76,7 @@ PLAY_LINE_SEP = '@@'  # 详情里 token<分隔>线路id，留空表示不分
 
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36'
 REFERER = 'https://zhaoju4.com/'
-COOKIE = 'ai_movie_home_address_visited_v1=1; ai_movie_session=ums2_default.eyJ2IjoxLCJzdWIiOiJ1c2VyXzQ5OTExMGI4LTgwZjYtNDM5YS04NTE1LTkxYjIwZTgwNjgyOCIsInBpZCI6InpoYW9qdS1haSIsInNpZCI6InNpdGVfYTNmZTRlN2MtN2MwMy00MDQ1LWEzZWUtZWUwZTBkNDkxZWZhIiwiaWF0IjoxNzk3NDI2NjQ3LCJleHAiOjE4Mjg5NjI2NDcsImp0aSI6Im5aS1RGdG02bTB6Wk5hQm5XdFRkY1JZaiJ9.VyWfY90ptV-Bpij0TlmFcpbSb8eOGzQAMLRUUScMmoY'              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
+COOKIE = 'ai_movie_home_address_visited_v1=1; ai_movie_session=ums2_default.eyJ2IjoxLCJzdWIiOiJ1c2VyXzJmN2NjNWIwLTBmOTktNGExOC05OWRlLTFjNjk5YzFkOTI1ZCIsInBpZCI6InpoYW9qdS1haSIsInNpZCI6InNpdGVfYTNmZTRlN2MtN2MwMy00MDQ1LWEzZWUtZWUwZTBkNDkxZWZhIiwiaWF0IjoxNzk3NDI4MzM4LCJleHAiOjE4Mjg5NjQzMzgsImp0aSI6IlFpMU54UGdfUUlMcF82ckpMeFppWnVkUCJ9.W9MebB7UbpZFC-DTeGyEzyydexQxshjJxj4MFJi0RzA'              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 8
 NAME = '向导源'
@@ -126,12 +126,11 @@ GUEST_PATHS = ('/v1/users/anonymous', '/api/users/anonymous', '/v1/anonymous',
 FIELD = {
     "id": "id",
     "name": "title",
-    "pic": "poster_url",
-    "actor": "actors",
-    "director": "directors",
     "year": "year",
     "area": "area",
     "lang": "language",
+    "actor": "actors",
+    "pic": "poster_url",
     "remarks": "remarks"
 }
 
