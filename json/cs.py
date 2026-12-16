@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-16 17:50】由 D 档向导生成于 2026-12-16 17:50
+# 【已验证 · s8 五项全通 100 分 2026-12-16 15:42】由 D 档向导生成于 2026-12-16 15:41
 # 站点：https://dongpian20.com
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 7/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 hmac-sha256 / header / 密钥 8b9a908a…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 17:50   站点：https://dongpian20.com
+# 由 tvtool 生成于 2026-12-16 15:41   站点：https://dongpian20.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -107,6 +107,9 @@ EPISODES_LIMIT = 48
 PAGE_LIMIT = 30
 # 详情里要不要拉线路表做多列（见 _vod 里说明；关掉更快更稳）
 DETAIL_LINES = True     # 详情里拉线路表做多列（官方线可切换）；resolve 有 3 秒上限
+LINE_LIMIT = 0          # 详情页最多列几条线路（0 = 不限，按实全列）。10 条 x 30 集时
+                        # vod_play_url 有 33KB，壳端解析和传输都吃这个体积；
+                        # 超过 60KB 时程序会自动减线路保体积（长番才撞上）
 # 分类筛选（榜单/地区/年份这类），壳端渲染成下拉；空则不出筛选
 FILTERS = []
 # 每个分类各自的筛选项（{tid: [{'key','name','value':[{'n','v'}]}]}）。
@@ -115,7 +118,11 @@ FILTERS = []
 FILTERS_TID = {'movie': [{'key': 'genre', 'name': '分类', 'value': [{'n': '喜剧', 'v': '喜剧'}, {'n': '爱情', 'v': '爱情'}, {'n': '动作', 'v': '动作'}, {'n': '犯罪', 'v': '犯罪'}, {'n': '科幻', 'v': '科幻'}, {'n': '奇幻', 'v': '奇幻'}, {'n': '冒险', 'v': '冒险'}, {'n': '灾难', 'v': '灾难'}, {'n': '恐怖', 'v': '恐怖'}, {'n': '惊悚', 'v': '惊悚'}, {'n': '剧情', 'v': '剧情'}, {'n': '战争', 'v': '战争'}, {'n': '歌舞', 'v': '歌舞'}, {'n': '经典', 'v': '经典'}, {'n': '悬疑', 'v': '悬疑'}, {'n': '动画', 'v': '动画'}, {'n': '同性', 'v': '同性'}, {'n': '网络电影', 'v': '网络电影'}]}, {'key': 'area', 'name': '地区', 'value': [{'n': '大陆', 'v': '中国大陆'}, {'n': '香港', 'v': '中国香港'}, {'n': '台湾', 'v': '中国台湾'}, {'n': '日本', 'v': '日本'}, {'n': '韩国', 'v': '韩国'}, {'n': '欧美', 'v': '欧美'}, {'n': '英国', 'v': '英国'}, {'n': '泰国', 'v': '泰国'}, {'n': '其它', 'v': '其它'}]}, {'key': 'language', 'name': '语言', 'value': [{'n': '国语', 'v': '国语'}, {'n': '粤语', 'v': '粤语'}, {'n': '英语', 'v': '英语'}, {'n': '韩语', 'v': '韩语'}, {'n': '日语', 'v': '日语'}, {'n': '西班牙语', 'v': '西班牙语'}, {'n': '法语', 'v': '法语'}, {'n': '德语', 'v': '德语'}, {'n': '意大利语', 'v': '意大利语'}, {'n': '泰国语', 'v': '泰国语'}, {'n': '其它', 'v': '其它'}]}, {'key': 'year', 'name': '年份', 'value': [{'n': '今年', 'v': '2026'}, {'n': '去年', 'v': '2025'}, {'n': '更早', 'v': 'year_lte=2024'}, {'n': '90年代', 'v': 'year_gte=1990&year_lte=1999'}, {'n': '80年代', 'v': 'year_gte=1980&year_lte=1989'}, {'n': '1980年以前', 'v': 'year_lte=1979'}]}, {'key': 'sort', 'name': '排序', 'value': [{'n': '最新', 'v': 'updated_desc'}, {'n': '最热', 'v': 'heat_desc'}]}], 'series': [{'key': 'genre', 'name': '分类', 'value': [{'n': '偶像', 'v': '偶像'}, {'n': '爱情', 'v': '爱情'}, {'n': '言情', 'v': '言情'}, {'n': '古装', 'v': '古装'}, {'n': '历史', 'v': '历史'}, {'n': '玄幻', 'v': '玄幻'}, {'n': '谍战', 'v': '谍战'}, {'n': '历险', 'v': '历险'}, {'n': '都市', 'v': '都市'}, {'n': '科幻', 'v': '科幻'}, {'n': '军旅', 'v': '军旅'}, {'n': '喜剧', 'v': '喜剧'}, {'n': '武侠', 'v': '武侠'}, {'n': '江湖', 'v': '江湖'}, {'n': '罪案', 'v': '罪案'}, {'n': '青春', 'v': '青春'}, {'n': '家庭', 'v': '家庭'}, {'n': '战争', 'v': '战争'}, {'n': '悬疑', 'v': '悬疑'}, {'n': '穿越', 'v': '穿越'}, {'n': '宫廷', 'v': '宫廷'}, {'n': '神话', 'v': '神话'}, {'n': '商战', 'v': '商战'}, {'n': '警匪', 'v': '警匪'}, {'n': '动作', 'v': '动作'}, {'n': '惊悚', 'v': '惊悚'}, {'n': '剧情', 'v': '剧情'}, {'n': '同性', 'v': '同性'}, {'n': '奇幻', 'v': '奇幻'}]}, {'key': 'area', 'name': '地区', 'value': [{'n': '大陆', 'v': '中国大陆'}, {'n': '香港', 'v': '中国香港'}, {'n': '台湾', 'v': '中国台湾'}, {'n': '日本', 'v': '日本'}, {'n': '韩国', 'v': '韩国'}, {'n': '欧美', 'v': '欧美'}, {'n': '英国', 'v': '英国'}, {'n': '泰国', 'v': '泰国'}, {'n': '其它', 'v': '其它'}]}, {'key': 'language', 'name': '语言', 'value': [{'n': '国语', 'v': '国语'}, {'n': '粤语', 'v': '粤语'}, {'n': '英语', 'v': '英语'}, {'n': '韩语', 'v': '韩语'}, {'n': '日语', 'v': '日语'}, {'n': '西班牙语', 'v': '西班牙语'}, {'n': '法语', 'v': '法语'}, {'n': '德语', 'v': '德语'}, {'n': '意大利语', 'v': '意大利语'}, {'n': '泰国语', 'v': '泰国语'}, {'n': '其它', 'v': '其它'}]}, {'key': 'year', 'name': '年份', 'value': [{'n': '今年', 'v': '2026'}, {'n': '去年', 'v': '2025'}, {'n': '更早', 'v': 'year_lte=2024'}, {'n': '90年代', 'v': 'year_gte=1990&year_lte=1999'}, {'n': '80年代', 'v': 'year_gte=1980&year_lte=1989'}, {'n': '1980年以前', 'v': 'year_lte=1979'}]}, {'key': 'sort', 'name': '排序', 'value': [{'n': '最新', 'v': 'updated_desc'}, {'n': '最热', 'v': 'heat_desc'}]}], 'anime': [{'key': 'genre', 'name': '分类', 'value': [{'n': '热血', 'v': '热血'}, {'n': '格斗', 'v': '格斗'}, {'n': '机战', 'v': '机战'}, {'n': '少女', 'v': '少女'}, {'n': '竞技', 'v': '竞技'}, {'n': '科幻', 'v': '科幻'}, {'n': '魔幻', 'v': '魔幻'}, {'n': '爆笑', 'v': '爆笑'}, {'n': '推理', 'v': '推理'}, {'n': '冒险', 'v': '冒险'}, {'n': '恋爱', 'v': '恋爱'}, {'n': '校园', 'v': '校园'}, {'n': '治愈', 'v': '治愈'}, {'n': '泡面', 'v': '泡面'}, {'n': '穿越', 'v': '穿越'}, {'n': '灵异', 'v': '灵异'}, {'n': '耽美', 'v': '耽美'}, {'n': '剧场版', 'v': '剧场版'}, {'n': '其它', 'v': '其它'}]}, {'key': 'area', 'name': '地区', 'value': [{'n': '大陆', 'v': '中国大陆'}, {'n': '香港', 'v': '中国香港'}, {'n': '台湾', 'v': '中国台湾'}, {'n': '日本', 'v': '日本'}, {'n': '韩国', 'v': '韩国'}, {'n': '欧美', 'v': '欧美'}, {'n': '英国', 'v': '英国'}, {'n': '泰国', 'v': '泰国'}, {'n': '其它', 'v': '其它'}]}, {'key': 'language', 'name': '语言', 'value': [{'n': '国语', 'v': '国语'}, {'n': '粤语', 'v': '粤语'}, {'n': '英语', 'v': '英语'}, {'n': '韩语', 'v': '韩语'}, {'n': '日语', 'v': '日语'}, {'n': '西班牙语', 'v': '西班牙语'}, {'n': '法语', 'v': '法语'}, {'n': '德语', 'v': '德语'}, {'n': '意大利语', 'v': '意大利语'}, {'n': '泰国语', 'v': '泰国语'}, {'n': '其它', 'v': '其它'}]}, {'key': 'year', 'name': '年份', 'value': [{'n': '今年', 'v': '2026'}, {'n': '去年', 'v': '2025'}, {'n': '更早', 'v': 'year_lte=2024'}, {'n': '90年代', 'v': 'year_gte=1990&year_lte=1999'}, {'n': '80年代', 'v': 'year_gte=1980&year_lte=1989'}, {'n': '1980年以前', 'v': 'year_lte=1979'}]}, {'key': 'sort', 'name': '排序', 'value': [{'n': '最新', 'v': 'updated_desc'}, {'n': '最热', 'v': 'heat_desc'}]}], 'variety': [{'key': 'genre', 'name': '分类', 'value': [{'n': '真人秀', 'v': '真人秀'}, {'n': '选秀', 'v': '选秀'}, {'n': '网综', 'v': '网综'}, {'n': '脱口秀', 'v': '脱口秀'}, {'n': '搞笑', 'v': '搞笑'}, {'n': '竞技', 'v': '竞技'}, {'n': '情感', 'v': '情感'}, {'n': '访谈', 'v': '访谈'}, {'n': '演唱会', 'v': '演唱会'}, {'n': '晚会', 'v': '晚会'}, {'n': '其它', 'v': '其它'}]}, {'key': 'area', 'name': '地区', 'value': [{'n': '大陆', 'v': '中国大陆'}, {'n': '香港', 'v': '中国香港'}, {'n': '台湾', 'v': '中国台湾'}, {'n': '日本', 'v': '日本'}, {'n': '韩国', 'v': '韩国'}, {'n': '欧美', 'v': '欧美'}, {'n': '英国', 'v': '英国'}, {'n': '泰国', 'v': '泰国'}, {'n': '其它', 'v': '其它'}]}, {'key': 'language', 'name': '语言', 'value': [{'n': '国语', 'v': '国语'}, {'n': '粤语', 'v': '粤语'}, {'n': '英语', 'v': '英语'}, {'n': '韩语', 'v': '韩语'}, {'n': '日语', 'v': '日语'}, {'n': '西班牙语', 'v': '西班牙语'}, {'n': '法语', 'v': '法语'}, {'n': '德语', 'v': '德语'}, {'n': '意大利语', 'v': '意大利语'}, {'n': '泰国语', 'v': '泰国语'}, {'n': '其它', 'v': '其它'}]}, {'key': 'year', 'name': '年份', 'value': [{'n': '今年', 'v': '2026'}, {'n': '去年', 'v': '2025'}, {'n': '更早', 'v': 'year_lte=2024'}, {'n': '90年代', 'v': 'year_gte=1990&year_lte=1999'}, {'n': '80年代', 'v': 'year_gte=1980&year_lte=1989'}, {'n': '1980年以前', 'v': 'year_lte=1979'}]}, {'key': 'sort', 'name': '排序', 'value': [{'n': '最新', 'v': 'updated_desc'}, {'n': '最热', 'v': 'heat_desc'}]}], 'short_drama': [{'key': 'genre', 'name': '分类', 'value': [{'n': '真人剧', 'v': 'exclude_genres=AI漫剧'}, {'n': '漫剧', 'v': 'AI漫剧'}, {'n': '偶像', 'v': '偶像'}, {'n': '爱情', 'v': '爱情'}, {'n': '言情', 'v': '言情'}, {'n': '古装', 'v': '古装'}, {'n': '历史', 'v': '历史'}, {'n': '玄幻', 'v': '玄幻'}, {'n': '谍战', 'v': '谍战'}, {'n': '都市', 'v': '都市'}, {'n': '历险', 'v': '历险'}, {'n': '科幻', 'v': '科幻'}, {'n': '军旅', 'v': '军旅'}, {'n': '喜剧', 'v': '喜剧'}, {'n': '武侠', 'v': '武侠'}, {'n': '江湖', 'v': '江湖'}, {'n': '罪案', 'v': '罪案'}, {'n': '青春', 'v': '青春'}, {'n': '家庭', 'v': '家庭'}, {'n': '战争', 'v': '战争'}, {'n': '悬疑', 'v': '悬疑'}, {'n': '穿越', 'v': '穿越'}, {'n': '宫廷', 'v': '宫廷'}, {'n': '神话', 'v': '神话'}, {'n': '商战', 'v': '商战'}, {'n': '警匪', 'v': '警匪'}, {'n': '动作', 'v': '动作'}, {'n': '惊悚', 'v': '惊悚'}, {'n': '剧情', 'v': '剧情'}, {'n': '同性', 'v': '同性'}, {'n': '奇幻', 'v': '奇幻'}, {'n': '女性', 'v': '女性'}, {'n': '系统', 'v': '系统'}, {'n': '逆袭', 'v': '逆袭'}, {'n': '无敌', 'v': '无敌'}, {'n': '乡村', 'v': '乡村'}, {'n': '古风', 'v': '古风'}, {'n': '赘婿', 'v': '赘婿'}, {'n': '萌宝', 'v': '萌宝'}, {'n': '种田', 'v': '种田'}, {'n': '犯罪', 'v': '犯罪'}, {'n': '年代', 'v': '年代'}, {'n': '志怪', 'v': '志怪'}, {'n': '战神', 'v': '战神'}, {'n': '婚姻', 'v': '婚姻'}, {'n': '现言', 'v': '现言'}, {'n': '宫斗', 'v': '宫斗'}, {'n': '友情', 'v': '友情'}, {'n': '职场', 'v': '职场'}, {'n': '民国', 'v': '民国'}, {'n': '法律', 'v': '法律'}, {'n': '抗战', 'v': '抗战'}, {'n': '时空', 'v': '时空'}, {'n': '反转', 'v': '反转'}, {'n': '仙侠', 'v': '仙侠'}, {'n': '末世', 'v': '末世'}, {'n': '体育', 'v': '体育'}, {'n': '刑侦', 'v': '刑侦'}, {'n': '成长', 'v': '成长'}, {'n': '游戏', 'v': '游戏'}, {'n': '脑洞', 'v': '脑洞'}, {'n': '冒险', 'v': '冒险'}, {'n': '恐怖', 'v': '恐怖'}, {'n': '古代', 'v': '古代'}, {'n': '医疗', 'v': '医疗'}, {'n': '推理', 'v': '推理'}, {'n': '灾难', 'v': '灾难'}, {'n': '搞笑', 'v': '搞笑'}, {'n': '玄学', 'v': '玄学'}, {'n': '轻喜剧', 'v': '轻喜剧'}, {'n': '家族', 'v': '家族'}, {'n': '超凡', 'v': '超凡'}, {'n': '日常', 'v': '日常'}, {'n': '伦理', 'v': '伦理'}, {'n': '重生', 'v': '重生'}, {'n': '经营', 'v': '经营'}, {'n': '温情', 'v': '温情'}, {'n': '横屏', 'v': '横屏'}, {'n': '竖屏', 'v': '竖屏'}]}, {'key': 'area', 'name': '地区', 'value': [{'n': '大陆', 'v': '中国大陆'}, {'n': '香港', 'v': '中国香港'}, {'n': '台湾', 'v': '中国台湾'}, {'n': '日本', 'v': '日本'}, {'n': '韩国', 'v': '韩国'}, {'n': '欧美', 'v': '欧美'}, {'n': '英国', 'v': '英国'}, {'n': '泰国', 'v': '泰国'}, {'n': '其它', 'v': '其它'}]}, {'key': 'language', 'name': '语言', 'value': [{'n': '国语', 'v': '国语'}, {'n': '粤语', 'v': '粤语'}, {'n': '英语', 'v': '英语'}, {'n': '韩语', 'v': '韩语'}, {'n': '日语', 'v': '日语'}, {'n': '西班牙语', 'v': '西班牙语'}, {'n': '法语', 'v': '法语'}, {'n': '德语', 'v': '德语'}, {'n': '意大利语', 'v': '意大利语'}, {'n': '泰国语', 'v': '泰国语'}, {'n': '其它', 'v': '其它'}]}, {'key': 'year', 'name': '年份', 'value': [{'n': '今年', 'v': '2026'}, {'n': '去年', 'v': '2025'}, {'n': '更早', 'v': 'year_lte=2024'}, {'n': '90年代', 'v': 'year_gte=1990&year_lte=1999'}, {'n': '80年代', 'v': 'year_gte=1980&year_lte=1989'}, {'n': '1980年以前', 'v': 'year_lte=1979'}]}, {'key': 'status', 'name': '状态', 'value': [{'n': '全集', 'v': '全集'}, {'n': '连载中', 'v': '连载中'}]}, {'key': 'orientation', 'name': '形式', 'value': [{'n': '横屏', 'v': '横屏'}, {'n': '竖屏', 'v': '竖屏'}]}, {'key': 'sort', 'name': '排序', 'value': [{'n': '最新', 'v': 'updated_desc'}, {'n': '最热', 'v': 'heat_desc'}]}]}
 FILTER_DEFAULT = ''
 # 会话缺失时自动开的游客会话（官方线路要这个）
-SELFTEST = True         # 列表第一张卡角标显示详情链路自检（查完改 False）
+SELFTEST = True         # 列表页第一张卡角标显示"详情链路自检"结果（查完改 False 即可）
+PLAY_EXT = ('.m3u8', '.mp4', '.flv', '.ts', '.mkv')
+PLAY_IMG = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif')
+                        # 换票回来的地址得是视频；站点在额度耗尽/线路挂掉时会
+                        # 回一张 .jpg 占位图，那种地址壳端播不了，要换下一条线
 _SELFTEST_DONE = []
 
 GUEST_PATHS = ('/v1/users/anonymous', '/api/users/anonymous', '/v1/anonymous',
@@ -251,7 +258,17 @@ def _parse_wrap(u):
         return None
     return {'parse': 1, 'jx': 1,
             'url': PARSE_API + urllib.parse.quote(s, ''),
-            'header': _headers()}
+            'header': _play_header()}
+
+
+def _play_header():
+    """给播放器的请求头：只放 UA。
+
+    原版懂片帝只回 {'User-Agent': ua}；这里以前把 _headers() 的 10 个 API
+    头（x-ai-movie-*、Accept-Encoding: identity、Referer…）全塞进去，播放器
+    照样带着这些去请求 CDN 的分片，属于多余且不可控。
+    """
+    return {'User-Agent': UA}
 
 
 def _headers():
@@ -424,8 +441,8 @@ def _multi_lines(eps, budget=None):
         # 实测热连接 0.3~0.6 秒能回，冷启动失败也只是这一次没线路 tab，不影响打开
         return None
     # 冷启动第一次要握手 1.5 秒，给 1.2 秒必失败；失败就老实回单列 ——
-    # 单列照播（playerContent 自己换票），只是详情页少几个线路 tab。
-    # 网络热了（第二次进、或缓存命中）自然就全出来
+    # 单列照播（playerContent 自己会换票），只是详情页少几个线路 tab。
+    # 网络热了（第二次进、或缓存命中）自然就 10 条全出来
     _to_l = min(TIMEOUT, 3) if budget is None else max(0.8, min(1.2, budget - 0.3))
     j = _LINES_CACHE.get(t0) if len(_LINES_CACHE) < 60 else None
     if j is None:
@@ -476,7 +493,9 @@ def _multi_lines(eps, budget=None):
     pick.sort(key=_sc)
     froms, urls = [], []
     _used = {}
-    for ln in pick:          # 线路全部按实展现（13 条就列 13 条），不截断
+    if LINE_LIMIT:
+        pick = pick[:LINE_LIMIT]
+    for ln in pick:          # LINE_LIMIT=0 时按实全列（13 条就 13 条）
         lid = str(ln.get('id'))
         nm = _line_name(ln)
         if nm in _used:                 # 同名线路加序号，壳端才分得清
@@ -495,9 +514,9 @@ def _multi_lines(eps, budget=None):
     if not froms:
         return None
     while len('$$$'.join(urls)) > 150000 and len(urls) > 3:
-        # 壳端要把整串 vod_play_url 塞进详情页的线段表。长番（200 集以上）
-        # 乘十几条线路能到 300KB，解析明显发卡，所以设个上限；但**至少保 3 条**，
-        # 不能砍成单列 —— 用户要的就是能切线路。150KB 约等于 250 集 × 3 线。
+        # 壳端要把整串 vod_play_url 塞进详情页的线段表。200 集以上的长番乘十几条
+        # 线路能到 300KB，解析明显发卡，所以要设上限；但**至少保 3 条**，不能砍成
+        # 单列 —— 用户要的就是能切线路。150KB 约等于 250 集 × 3 线。
         froms.pop()
         urls.pop()
     return '$$$'.join(froms), '$$$'.join(urls)
@@ -532,9 +551,9 @@ def _bad(vid, why=''):
             'vod_name': _s('⚠ ' + str(why or '详情为空')),
             'vod_pic': '',
             'vod_content': '详情没取到：%s' % (why or ''),
-            # 给一条"用 id 直接换票"的播放项：壳端只要看到 vod_play_url 非空
-            # 就照常渲染详情页，不会整页判空；播放时 _play_two_step 拿这个 id
-            # 去 resolve 照样能换出真地址。
+            # 播放地址给一条"用 id 直接换票"的：壳端只要看到 vod_play_url 非空
+            # 就会渲染详情页，不会整页判"没找到数据"。播放时 _play_two_step
+            # 拿这个 id 去 resolve 一样能换出真地址。
             'vod_play_from': '线路',
             'vod_play_url': ('正片$%s' % vid) if vid else '',
             'vod_remarks': '详情超时'}
@@ -607,20 +626,39 @@ def _post_json(url, obj):
     if USE_REQUESTS:
         try:
             import requests
-            r = requests.post(url2, headers=hd, data=_body, timeout=TIMEOUT)
+            r = _sess().post(url2, headers=hd, data=_body, timeout=TIMEOUT)
             if 200 <= r.status_code < 300:
                 return json.loads(r.text)
+            # 401/403 也要把 body 交回去：站点用
+            # {"code":"playback_user_session_required"} 表示"缺游客会话"，
+            # 以前这里直接吞掉、返回 {}，调用方看不到这个 code，就永远不会去
+            # POST /users/anonymous 开会话 —— 结果是换票一直失败、只能拿直链
+            # 兜底，清晰度就掉到别的线路（4K 变 1080P 就是这么来的）
+            try:
+                _e = json.loads(r.text)
+                if isinstance(_e, dict):
+                    return _e
+            except Exception:
+                pass
         except Exception:
             pass
     try:
         req = urllib.request.Request(url2, data=_body, headers=hd, method='POST')
         with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_ctx()) as r:
             return json.loads(_read_text(r))
-    except Exception:
+    except Exception as _ex:
+        _bd = getattr(_ex, 'read', None)
+        if _bd:
+            try:
+                _j = json.loads(_bd().decode('utf-8', 'ignore'))
+                if isinstance(_j, dict):
+                    return _j
+            except Exception:
+                pass
         return {}
 
 
-_GUEST_TRIED = [False]
+_GUEST_TRIED = [False, 0.0]   # [是否开过, 上次尝试时间]
 
 
 def _guest():
@@ -630,21 +668,57 @@ def _guest():
     playback_user_session_required 时靠它自动恢复，不用人去粘 cookie。
     """
     global COOKIE
-    if _GUEST_TRIED[0]:
+    if COOKIE:
+        return True
+    # 以前是一次性开关：第一次开会话失败（网络抖动/503/429）就永久放弃，
+    # 整个进程剩下的时间只能走直链 → 清晰度一直 1080P。原版 _logged_in 是
+    # 失败还能再来，这里改成"20 秒内不连打，过了就重试"。
+    _now = time.time()
+    if _GUEST_TRIED[1] and _now - _GUEST_TRIED[1] < 20:
         return False
+    _GUEST_TRIED[1] = _now
     _GUEST_TRIED[0] = True
     for p in GUEST_PATHS:
+        _u = _host() + API + p
+        # 先用 requests.Session：站点一次回三条 Set-Cookie，第一条是清除指令
+        # （ai_movie_session= 空值），urllib 只认第一条 → 会话等于没建，换票依旧
+        # 401，最后只能退直链、4K 掉成 1080P。Session 的 cookie jar 会取到最后
+        # 那条有效的 JWT；顺带 urllib 打这个端点还会被 nginx 回 405。
+        if USE_REQUESTS:
+            try:
+                hd = _headers()
+                hd['Content-Type'] = 'application/json'
+                hd.update(_signed_headers(_u, 'POST'))
+                _s = _sess()
+                r = _s.post(_u, headers=hd,
+                            json={'anonymous_id': 'web_%s' % uuid.uuid4()},
+                            timeout=min(TIMEOUT, 15))
+                if 200 <= r.status_code < 300:
+                    _ck = ''
+                    try:
+                        _ck = _s.cookies.get('ai_movie_session') or ''
+                    except Exception:
+                        _ck = ''
+                    if not _ck:
+                        for _v in (r.headers.get('set-cookie') or '').split(','):
+                            if _v.strip().startswith('ai_movie_session=') and len(_v.strip()) > 40:
+                                _ck = _v.strip().split(';')[0]
+                    if _ck:
+                        COOKIE = ('ai_movie_session=' + _ck) if '=' not in _ck else _ck
+                        return True
+                    return True
+            except Exception:
+                pass
         try:
             body = json.dumps({'anonymous_id': 'web_%s' % uuid.uuid4()}).encode('utf-8')
             hd = _headers()
             hd['Content-Type'] = 'application/json'
-            hd.update(_signed_headers(_host() + API + p, 'POST'))
-            req = urllib.request.Request(_host() + API + p, data=body,
-                                        headers=hd, method='POST')
+            hd.update(_signed_headers(_u, 'POST'))
+            req = urllib.request.Request(_u, data=body, headers=hd, method='POST')
             with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_ctx()) as r:
                 ck = ''
                 for k, v in r.headers.items():
-                    if k.lower() == 'set-cookie':
+                    if k.lower() == 'set-cookie' and len(v) > 40:
                         ck = v.split(';')[0]
                         break
                 if ck:
@@ -818,12 +892,14 @@ def _vod(v, full=False, budget=None):
         pu = _pick(v, FIELD.get('play_url'), '')
         if not pu:
             # 顺序很关键：先拉线路表，再补页。
-            # 以前补页在前，长剧（26 集要补 2~3 页）把预算吃光，线路表那步挂着
-            # budget<1.1 的闸门直接跳过 —— 详情页就只剩一个"线路"tab，而播放
-            # 本身是好的。线路表只依赖第 1 集 token，第 1 集一定在详情内嵌里。
+            # 以前是补页在前，长剧（26 集要补 2~3 页）把预算吃光，线路表那步
+            # 挂着 budget<1.1 的闸门直接跳过 —— 结果详情页只有一个"线路"tab，
+            # 而播放其实是好的。线路表只依赖第 1 集的 token，第 1 集一定在详情
+            # 内嵌里，所以这一步随时能做。
             _eps0 = v.get('episodes') or v.get('playlist') or []
             _ml = _multi_lines(_eps0, budget=budget) if DETAIL_LINES else None
-            # 补页要给长剧翻好几页，没有余量就跳过：详情先能打开最重要
+            # 补页要给长剧翻好几页，没有余量就跳过：详情先能打开最重要，
+            # 少几集总比整页空白强（壳端 5 秒判空）
             if budget is None or budget > 0.9:
                 try:
                     v = _fill_episodes(v, str(_pick(v, FIELD.get('id'), '')),
@@ -832,8 +908,8 @@ def _vod(v, full=False, budget=None):
                     pass
             _eps1 = v.get('episodes') or v.get('playlist') or []
             if _ml and len(_eps1) > len(_eps0):
-                # 补页后集数变多，用补全的列表重拼一遍；线路表已在 _LINES_CACHE
-                # 里，这一遍不再发请求，纯本地拼装
+                # 补页后集数变多，用补全的列表重拼一遍。线路表已在 _LINES_CACHE
+                # 里，这一遍不再发请求，纯本地拼装 —— 0 额外耗时
                 _ml2 = _multi_lines(_eps1, budget=None)
                 if _ml2:
                     _ml = _ml2
@@ -843,6 +919,14 @@ def _vod(v, full=False, budget=None):
                 _pf2, _pu2 = _play_of(v)
                 pf = pf or _pf2
                 pu = pu or _pu2
+        # 兜底：壳端拿到空的 vod_play_url，多数会直接把详情页画成"没找到数据"。
+        # 详情接口本身一定带 id，用它拼一条播放项，最坏也知道片子是哪部。
+        if not pu:
+            _di = str(d.get('vod_id') or '')
+            if _di:
+                pf = pf or '线路'
+                pu = '正片$%s' % _di
+                _LAST['err'] = (_LAST.get('err') or '') + '|play_url空,已用id兜底'
         d['vod_play_from'] = pf
         d['vod_play_url'] = pu
     return d
@@ -975,12 +1059,21 @@ def _search_url(key, pg):
     return u
 
 
+def _last_path_ok(low):
+    """无扩展名直链的兜底判断：/vid/、/video/、/hls/、/tos-cn-v- 这类路径
+    基本就是存储桶里的视频对象，直接放；其余匿名直链不敢乱认。"""
+    for seg in ('/vid/', '/video/', '/hls/', '/m3u8/', '/tos-cn-v-', '/tos-cn-i-tlddhu82om/00'):
+        if seg in low:
+            return True
+    return False
+
+
 def _line_url(d2):
     """从换票响应里取真实播放地址。
 
-    站点额度耗尽、或某条线路挂掉时会回一张 .jpg 占位图（url_kind 仍写 mp4），
-    那种地址壳端播不了，必须换下一条线；反过来 bytetos/onews 这类对象存储
-    直链没有扩展名，不能只认 .m3u8，否则真地址也被丢掉。
+    站点改过一次结构：早先是 {"line":{"url":"...m3u8"}}，现在也是这个键，
+    但额度耗尽/该线挂了会回一张 jpg 占位图（url_kind 还是 mp4）。
+    所以拿到 http 地址还不够，得看后缀像不像视频。
     """
     ln = _dig(d2, PLAY_LINE_KEY)
     if not isinstance(ln, dict):
@@ -990,12 +1083,13 @@ def _line_url(d2):
         if not u.startswith('http'):
             continue
         low = u.split('?')[0].lower()
-        if low.endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')) \
-                or 'byteimg.com' in low:
+        # 对象存储直链（bytetos/onews 这类）根本没有扩展名，所以不能只认
+        # .m3u8/.mp4；反过来 .jpg 占位图（byteimg + image 参数）必须剔掉
+        if low.endswith(PLAY_IMG) or 'byteimg.com' in low or 'image.image' in u:
             continue
-        if low.endswith(('.m3u8', '.mp4', '.flv', '.ts', '.mkv')) \
-                or ln.get('url_kind') in ('mp4', 'm3u8', 'hls', 'video') \
-                or any(x in low for x in ('/vid/', '/video/', '/hls/', '/tos-cn-v-')):
+        if low.endswith(PLAY_EXT) or ln.get('url_kind') in ('mp4', 'm3u8', 'hls', 'video'):
+            return u
+        if _last_path_ok(low):
             return u
     return ''
 
@@ -1013,8 +1107,8 @@ def _play_two_step(raw, flag=''):
         token, line_id = token.split(PLAY_LINE_SEP, 1)
     if '$' in token:
         # 壳端传过来的是 vod_play_url 里的一整段："第1集$av_xxx@@线路id"。
-        # 不剥掉"第1集$"这层，token 就带着中文集名去 resolve，服务端直接
-        # 400 invalid_public_playback_id —— 表现就是"详情能开、点播放没反应"。
+        # 不剥掉"第1集$"这层，token 就是中文+集名，resolve 直接 400 —— 这正是
+        # "详情能开、点播放没反应"的根因：单列兜底时没有 @@线路id，必然带 $。
         token = token.split('$', 1)[1]
     try:
         j = _json(_url(PLAY_RESOLVE, token=token) + PLAY_RESOLVE_Q)
@@ -1032,11 +1126,13 @@ def _play_two_step(raw, flag=''):
                 order.append(ln)
     order += [x for x in lines if isinstance(x, dict) and x.get('selected')]
     order += [x for x in lines if isinstance(x, dict)]
-    direct, tickets = [], []
+    direct, tickets, spec_tk, spec_direct = [], [], '', ''
     for ln in order:
         url = str(ln.get('url') or '')
         need = bool(ln.get('resolve_required'))
         if url.startswith('http') and not need:
+            if line_id and str(ln.get('id') or '') == str(line_id):
+                spec_direct = url
             direct.append(url)
             continue
         if not PLAY_LINE_API:
@@ -1050,9 +1146,13 @@ def _play_two_step(raw, flag=''):
             tk = url.split('://', 1)[1]
         if tk and tk not in tickets:
             tickets.append(tk)
-    if direct:
-        return direct[0]
-    tickets = tickets[:10]
+        if line_id and tk and not spec_tk and str(ln.get('id') or '') == str(line_id):
+            # 记住用户点的那条线的 ticket：它必须优先，不能让别人顶上
+            spec_tk = tk
+    if spec_direct:
+        # 用户点的那条线本身就是直链，直接给，别被别的线的直链顶掉
+        return spec_direct
+    tickets = tickets[:3]      # 每条换票都要计一次额度，别把 34 条全打一遍
 
     def _one(tk):
         for _att in (0, 1):
@@ -1065,41 +1165,36 @@ def _play_two_step(raw, flag=''):
                 # 官方线路要先有会话：开一次游客会话，带上 cookie 再换一次
                 if _guest():
                     continue
-            return _line_url(d2)
+            u2 = _line_url(d2)
+            return u2
         return ''
 
     if not tickets:
         return ''
-    if len(tickets) == 1:
-        return _one(tickets[0])
-    # 并发送票：33 条线路里官方线可能 503，逐条等要 20 秒以上，先到的先用
-    try:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        ex = ThreadPoolExecutor(max_workers=4)
-        try:
-            futs = [ex.submit(_one, tk) for tk in tickets]
-            for f in as_completed(futs, timeout=TIMEOUT + 2):
-                try:
-                    u = f.result()
-                except Exception:
-                    u = ''
-                if u:
-                    try:
-                        ex.shutdown(wait=False, cancel_futures=True)
-                    except TypeError:
-                        ex.shutdown(wait=False)
-                    return u
-        finally:
-            try:
-                ex.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                ex.shutdown(wait=False)
-    except Exception:
-        pass
-    for tk in tickets:          # 并发没拿到（老 Python / 全失败）：退回顺序
+    _spec = spec_tk
+    if not _spec and direct:
+        # 没点具体线路（或该线没有 ticket）：直链优先，省一次换票
+        return direct[0]
+    if _spec:
+        # 用户点的是哪条线就给哪条线的地址。以前这里直接并发抢票，10 条线
+        # 谁的 ticket 先回来用谁 —— 点"专享4K-Y"实际播的是"官方B"（1080P），
+        # 表现就是"同一线路原版 4K、这个源 1080P"。所以指定的先单独试。
+        u = _one(_spec)
+        if u:
+            return u
+        # 指定线路换票失败（额度/线路挂）才允许拿别的线顶上，保证能播
+    # 串行换票，一次一张。原版就是一次播放只换用户选的那一条，所以永远不会
+    # 撞限流；而这里原先并发 4 路去抢十几张票 —— 站点对并发换票直接回
+    # 429 rate_limit_exceeded（实测 6 并发里 2 个 429），一旦撞上大部分线路
+    # 就换不出来，最后退到直链，4K 又变成 1080P。
+    for tk in tickets:
         u = _one(tk)
         if u:
             return u
+        try:
+            time.sleep(0.25)
+        except Exception:
+            pass
     return ''
 
 
@@ -1147,20 +1242,20 @@ class Spider(object):
     def init(self, extend=''):
         self.extend = extend or ''
         # 预热：壳里第一次点详情时，DNS 解析 + TLS 握手常常一次吃掉 1.5~2 秒，
-        # 加上详情本体和线路表就顶到壳端 5 秒判空线上，页面直接全白。
-        # 放到 init 里先把这一步做掉 —— 壳启动本来就慢，这段不占详情的时间预算。
-        # 全程 try：预热失败绝不能影响正常使用。
+        # 加上详情本体和线路表就顶到 5 秒判空线上了。放在 init 里先把这一步做掉
+        # （壳启动本来就慢，这里多花的钱不占详情的时间预算）。
+        # 全程 try 包住：预热失败绝不能影响正常使用。
         try:
             import socket
-            _h = (_host() or '').replace('https://', '').replace('http://', '')
-            _h = _h.split('/')[0].split(':')[0]
+            _h = (_host() or '').replace('https://', '').replace('http://', '').split('/')[0]
             if _h:
-                socket.getaddrinfo(_h, 443)
+                socket.getaddrinfo(_h.split(':')[0], 443)
         except Exception:
             pass
         if USE_REQUESTS:
             try:
-                _sess()
+                _s = _sess()           # 建好 Session（连接池）
+                _s.get(_host() + '/v1/runtime/bootstrap', headers=_headers(), timeout=1.5)
             except Exception:
                 pass
 
@@ -1236,25 +1331,26 @@ class Spider(object):
         items = _items(j)
         _out = [_vod(x) for x in items]
         if SELFTEST and _out and not _SELFTEST_DONE:
-            # 详情页在壳里可能整页判空，那时一点线索都没有。这里跑一次真实
-            # 详情，把耗时/线路数/集数写进第一张卡的角标，列表页截图即可定位
+            # 详情页打不开时壳里一点线索都没有，所以在这里跑一次真实详情，
+            # 把耗时/线路数/错误直接写进第一张卡的角标（列表页就能截图看见）
             _SELFTEST_DONE.append(1)
             try:
                 _t0 = time.time()
-                _d = self._detail([_out[0].get('vod_id')])
+                _d = self.detailContent([_out[0].get('vod_id')])
                 _el = time.time() - _t0
                 _x = (_d.get('list') or [{}])[0]
                 _pf = str(_x.get('vod_play_from') or '')
                 _pu = str(_x.get('vod_play_url') or '')
                 _ln = len(_pf.split('$$$')) if _pf else 0
                 _ep = len(_pu.split('$$$')[0].split('#')) if _pu else 0
+                _nm = str(_x.get('vod_name') or '')
                 if _ln and _ep:
-                    _out[0]['vod_remarks'] = '自检 %.1fs 线路%d 集%d' % (_el, _ln, _ep)
+                    _tag = '自检 %.1fs 线路%d 集%d' % (_el, _ln, _ep)
                 else:
-                    _out[0]['vod_remarks'] = '自检 %.1fs 空:%s' % (
-                        _el, str(_x.get('vod_name') or '无返回')[:14])
-            except Exception as _e:      # noqa: BLE001
-                _out[0]['vod_remarks'] = '自检崩:%s' % type(_e).__name__
+                    _tag = '自检 %.1fs 空:%s' % (_el, (_nm or '无返回')[:14])
+                _out[0]['vod_remarks'] = _tag
+            except Exception as _e:     # noqa: BLE001
+                _out[0]['vod_remarks'] = '自检崩:%s' % (type(_e).__name__ + str(_e)[:16])
         return {
             'page': pg,
             'pagecount': _pagecount(j, pg, len(items)),
@@ -1290,8 +1386,11 @@ class Spider(object):
         vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
         vid = str(vid or '').strip()
         _t0 = time.time()
-        # 壳端点详情只等 5 秒左右。补页、拉线路表这些都是"可选的"，剩余时间不够
-        # 就跳过，但片名/集数/单列地址必须先回来 —— 详情页必须能打开
+        # 壳端点详情只等 5 秒左右。实测这站冷启动（尤其壳里没有 requests、只走
+        # urllib 时每次都要重新握手）单条详情能到 6.3 秒，壳就直接判空、页面全白。
+        # 所以给整段一个 3.6 秒预算：补页、拉线路表这些"可选的"活，剩余时间不够
+        # 就跳过，但片名/集数/单列地址必须先回来 —— 宁可少几条线路 tab，也不能让
+        # 详情页打不开。
         _budget = 3.6
         # 详情是整个源里最容易"点进去一片空白"的一步：网络抖一下、服务端限流
         # 一下就返回空，壳里只显示"没找到数据"，看不出是超时还是字段不对。
@@ -1299,14 +1398,14 @@ class Spider(object):
         j = {}
         for _i in (0, 1):
             # 每次 1.8 秒：壳端点详情只等 5 秒左右，冷启动握手就要 1.5 秒。
-            # 两次机会 = 3.6 秒封顶，正好在判空线内；再给更久只会变成"长时间的空白"
+            # 两次机会 = 3.6 秒封顶，正好卡在壳端判空前，再久就只剩空白了
             _left = max(0.8, _budget - (time.time() - _t0))
             j = _json(_url(PATH_DETAIL, id=vid),
                       timeout=min(TIMEOUT, 1.8, _left))
             if j:
                 break
             if (time.time() - _t0) > _budget - 0.8:
-                break
+                break            # 预算见底，别再打第二次
             try:
                 time.sleep(0.15)
             except Exception:
@@ -1326,15 +1425,15 @@ class Spider(object):
     def playerContent(self, flag, id, vipFlags=None):
         u = str(id or '')
         if u.startswith('http') and re.search(r'\.(m3u8|mp4|flv)(\?|$)', u, re.I):
-            return {'parse': 0, 'url': u, 'header': _headers()}
+            return {'parse': 0, 'url': u, 'header': _play_header()}
         if PLAY_RESOLVE:
             got = _play_two_step(u, flag)
             if got:
-                return {'parse': 0, 'url': got, 'header': _headers()}
+                return {'parse': 0, 'url': got, 'header': _play_header()}
         _pw = _parse_wrap(u)
         if _pw:
             return _pw
-        return {'parse': 1, 'url': u, 'jx': 1, 'header': _headers()}
+        return {'parse': 1, 'url': u, 'jx': 1, 'header': _play_header()}
 
 
 if __name__ == '__main__':
