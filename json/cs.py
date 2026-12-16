@@ -1,4 +1,4 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-16 16:17】由 D 档向导生成于 2026-12-16 16:17
+# 【已验证 · s8 五项全通 100 分 2026-12-16 15:42】由 D 档向导生成于 2026-12-16 15:41
 # 站点：https://dongpian20.com
 # [自动] 签名实测命中：拼法 {m}\n{p}{q}\n{ts}\n{n} → SIGN_FIELDS=method,path+search,ts,nonce、SIGN_SEP='\n'、SIGN_ALGO=hmac-sha256、SIGN_MODE=header；已填升级 SIGN_* 7/5 项
 # -*- coding: utf-8 -*-
@@ -9,7 +9,7 @@
 #   签名 hmac-sha256 / header / 密钥 8b9a908a…
 #   播放 两段式 resolve→resolve-line
 # 向导源 · 通用 JSON 接口源
-# 由 tvtool 生成于 2026-12-16 16:17   站点：https://dongpian20.com
+# 由 tvtool 生成于 2026-12-16 15:41   站点：https://dongpian20.com
 #
 # 接口路径里的 {tid} {pg} {key} {id} 是占位，运行时替换。
 # 改站点：改 HOSTS / API，必要时改下面四个 PATH。
@@ -420,8 +420,8 @@ def _multi_lines(eps, budget=None):
         # 时间不够就别硬拉线路表：失败也回不去单列，反而让页面空白
         return None
     # 冷启动第一次要握手 1.5 秒，给 1.2 秒必失败；失败就老实回单列 ——
-    # 单列照播（playerContent 自己换票），只是详情页少几个线路 tab。
-    # 网络热了（第二次进、或缓存命中）自然就全出来
+    # 单列照播（playerContent 自己会换票），只是详情页少几个线路 tab。
+    # 网络热了（第二次进、或缓存命中）自然就 10 条全出来
     _to_l = min(TIMEOUT, 3) if budget is None else max(0.8, min(1.2, budget - 0.3))
     j = _LINES_CACHE.get(t0) if len(_LINES_CACHE) < 60 else None
     if j is None:
@@ -782,7 +782,8 @@ def _vod(v, full=False, budget=None):
         pf = _pick(v, FIELD.get('play_from'), '')
         pu = _pick(v, FIELD.get('play_url'), '')
         if not pu:
-            # 补页要给长剧翻好几页，没有余量就跳过：详情先能打开最重要
+            # 补页要给长剧翻好几页，没有余量就跳过：详情先能打开最重要，
+            # 少几集总比整页空白强（壳端 5 秒判空）
             if budget is None or budget > 0.9:
                 try:
                     v = _fill_episodes(v, str(_pick(v, FIELD.get('id'), '')),
@@ -1077,20 +1078,20 @@ class Spider(object):
     def init(self, extend=''):
         self.extend = extend or ''
         # 预热：壳里第一次点详情时，DNS 解析 + TLS 握手常常一次吃掉 1.5~2 秒，
-        # 加上详情本体和线路表就顶到壳端 5 秒判空线上，页面直接全白。
-        # 放到 init 里先把这一步做掉 —— 壳启动本来就慢，这段不占详情的时间预算。
-        # 全程 try：预热失败绝不能影响正常使用。
+        # 加上详情本体和线路表就顶到 5 秒判空线上了。放在 init 里先把这一步做掉
+        # （壳启动本来就慢，这里多花的钱不占详情的时间预算）。
+        # 全程 try 包住：预热失败绝不能影响正常使用。
         try:
             import socket
-            _h = (_host() or '').replace('https://', '').replace('http://', '')
-            _h = _h.split('/')[0].split(':')[0]
+            _h = (_host() or '').replace('https://', '').replace('http://', '').split('/')[0]
             if _h:
-                socket.getaddrinfo(_h, 443)
+                socket.getaddrinfo(_h.split(':')[0], 443)
         except Exception:
             pass
         if USE_REQUESTS:
             try:
-                _sess()
+                _s = _sess()           # 建好 Session（连接池）
+                _s.get(_host() + '/v1/runtime/bootstrap', headers=_headers(), timeout=1.5)
             except Exception:
                 pass
 
@@ -1199,8 +1200,11 @@ class Spider(object):
         vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
         vid = str(vid or '').strip()
         _t0 = time.time()
-        # 壳端点详情只等 5 秒左右。补页、拉线路表这些都是"可选的"，剩余时间不够
-        # 就跳过，但片名/集数/单列地址必须先回来 —— 详情页必须能打开
+        # 壳端点详情只等 5 秒左右。实测这站冷启动（尤其壳里没有 requests、只走
+        # urllib 时每次都要重新握手）单条详情能到 6.3 秒，壳就直接判空、页面全白。
+        # 所以给整段一个 3.6 秒预算：补页、拉线路表这些"可选的"活，剩余时间不够
+        # 就跳过，但片名/集数/单列地址必须先回来 —— 宁可少几条线路 tab，也不能让
+        # 详情页打不开。
         _budget = 3.6
         # 详情是整个源里最容易"点进去一片空白"的一步：网络抖一下、服务端限流
         # 一下就返回空，壳里只显示"没找到数据"，看不出是超时还是字段不对。
@@ -1208,14 +1212,14 @@ class Spider(object):
         j = {}
         for _i in (0, 1):
             # 每次 1.8 秒：壳端点详情只等 5 秒左右，冷启动握手就要 1.5 秒。
-            # 两次机会 = 3.6 秒封顶，正好在判空线内；再给更久只会变成"长时间的空白"
+            # 两次机会 = 3.6 秒封顶，正好卡在壳端判空前，再久就只剩空白了
             _left = max(0.8, _budget - (time.time() - _t0))
             j = _json(_url(PATH_DETAIL, id=vid),
                       timeout=min(TIMEOUT, 1.8, _left))
             if j:
                 break
             if (time.time() - _t0) > _budget - 0.8:
-                break
+                break            # 预算见底，别再打第二次
             try:
                 time.sleep(0.15)
             except Exception:
