@@ -1,20 +1,7 @@
 {
-
- // "spider": "https://d.kstore.dev/download/11325/jar/spider260517.jar",
-  //"spider": "https://d.kstore.dev/download/11325/jar/ok.jar",
    "spider": "https://raw.giteeusercontent.com/rrzt188/home/raw/master/jar/ok260908.jar",
-  
-
-  //"spider":"https://raw.giteeusercontent.com/rrzt188/home/raw/master/jar/spider260517.jar",
-  //"spider":"https://gitee.com/rrzt188/home/raw/master/jar/230329.jar",
-  // "spider": "https://gitee.com/rrzt188/home/raw/master/jar/custom_spider2401.jar;md5;43485bc25714193e43f131def06329d9",
-  //"spider":"https://gitee.com/rrzt188/home/raw/master/jar/2401.jar",
-  // 过滤广告解析              "playUrl": "json:http://127.0.0.1:10079/parse/?thread=0&proxy=proxy&url="
-
   "wallpaper": "https://gitee.com/rrzt188/home/raw/master/pic/wallpaper.jpg",
   "warningText": "骏图天泽，幸福安康",
-
-  //"url": "https://cdn.jsdelivr.net/gh/rrzt/home@master/zhibo/listyouxuan.txt",
   "lives": [
 
     {
