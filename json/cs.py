@@ -1,155 +1,116 @@
 # -*- coding: utf-8 -*-
-"""豆瓣榜单 —— 从 ok.jar 的 csp_Douban 抽出
+"""追番社（短剧）—— 从 macha.jar 的 csp_Zfs 抽出
 
-来源：com.github.catvod.spider.Douban（ok.jar，1682 类里的一个）
+jar 里 Zfs 继承 GateSpider，56 条常量，接口全在 zfs.601book.com。
+它的结构比前面几个都干净：一个免注册登录拿 accessToken，然后搜索、
+详情、直链 m3u8，**不需要签名、不需要网盘 cookie、不需要外部解析**。
 
-它只有 17 个方法，其中对外入口只有 homeContent / categoryContent / init，
-**没有** detailContent、searchContent、playerContent。也就是说 jar 里的
-csp_Douban 本身就是个「榜单浏览源」：出卡片、点进去靠 has_linewatch
-跳小程序或系统浏览器，从来不在壳子里播片。
+  POST /api/fastApp/nologin/getOpenidByCode   随机 code 换 accessToken（免手机号）
+  GET  /api/fastApp/drama/search              按关键词搜短剧
+  GET  /api/fastApp/drama/getDrama            详情 + results.seriesList（每集一条直链）
+  m3u8 直链                                    fastup-cdn-prod.601book.com/transcoded/...
 
-本文件忠实还原它的能力，并补上壳端需要的详情/搜索：
+几个实测结论（都影响实现）：
 
-  ✔ 榜单卡片：豆瓣实时热门电影/剧集、分类推荐、官方片单
-  ✔ 详情资料：海报、评分、简介、导演、演员、上映日期
-  ✔ 搜索：豆瓣小程序搜索，只保留 movie / tv 两类实体
-  ✘ 播放：豆瓣只给资料不放片源，线路区留空
-
-关于「不能播」：这不是 bug。留空 vod_play_from / vod_play_url 之后，
-壳端会显示「暂无线路」，比返回 parse:1 让播放器一直转圈要清楚得多。
-想真看片，请用采集源（maccms）搜同名，或在壳里配 parses。
-
-接口：https://frodo.douban.com/rexxar/api/v2/
-  apikey 0ac44ae016490db2204ce0a042db2916 是微信小程序内置的公开 key，
-  Referer 也必须是小程序页，否则一律 403。
+1. token 不绑定 code，随便一个 uuid 前 16 位就能换到，所以 init 里现取。
+   换来的 accessToken 形如 `165119732_b924f553...`，memberType=7（游客）。
+2. 接口**不支持分页**：page=1 和 page=2 返回同一批 26 条，pageSize 也不生效。
+   所以分类页一次给完，pagecount 固定 1，别让壳端以为还能翻。
+3. keyword 传空会 500，所以分类词必须非空 —— 正好 6 个分类就是 6 个热词。
+4. 详情里 dramaObj 只是剧目介绍，**选集在 results.seriesList**（不是 dramaObj.seriesList），
+   每集字段 seriesNum + url，url 就是带 auth_key 的 m3u8，约 30 分钟有效。
+   因为 auth_key 会过期，detail 每次都要现打接口，不能缓存。
+5. 播放走 parse:0 直连。jar 里还留了一条 QuarkApi 的兜底（'&accessCode='），
+   实测直链能拉就先用直链，不碰网盘。
 """
 
 import json
-import re
+import random
+import string
 
-try:
-    import requests
-except ImportError:
-    requests = None
+import requests
 
-# 浏览型源标记：playcheck 见到它就把线路四项判 SKIP，不判 FAIL
-NO_PLAY = True
+HOST = 'https://zfs.601book.com'
+APPID = 'com.youmai.fan'
+CHANNEL = '600002'
+VERSION = '1.2.4'
+UA = 'okhttp/4.11.0'
 
-API = 'https://frodo.douban.com/rexxar/api/v2'
-APIKEY = '0ac44ae016490db2204ce0a042db2916'
-REFERER = 'https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html'
-UA = ('Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) '
-      'Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) '
-      'NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF')
-
-HEADERS = {
-    'User-Agent': UA,
-    'Referer': REFERER,
-    'Accept': 'application/json',
-    'Connection': 'Keep-Alive',
-}
-
-# 分类表：(壳端 type_id, 显示名, 路径, 附加参数)
-# 前四个走推荐接口，后两个走官方片单接口，返回体字段名也不同，_fetch 里分流。
-CLASSES = [
-    ('hot_movie', '热门电影', 'movie/hot_gaia', {'sort': 'recommend', 'area': ''}),
-    ('hot_tv', '热播剧集', 'tv/recommend', {'sort': 'recommend', 'tags': ''}),
-    ('hot_anime', '热门动漫', 'tv/recommend', {'sort': 'recommend', 'tags': '动画'}),
-    ('hot_show', '热门综艺', 'tv/recommend', {'sort': 'recommend', 'tags': '综艺'}),
-    ('rank_movie', '电影榜单', 'subject_collection/movie_real_time_hotest/items', {}),
-    ('rank_tv', '电视剧榜单', 'subject_collection/tv_real_time_hotest/items', {}),
-]
-CMAP = dict((k, (n, p, q)) for k, n, p, q in CLASSES)
-PAGE = 20
+# jar 里 <clinit> 定的 6 个热词，就是首页的 6 个分类
+CLASSES = ['穿越', '赘婿', '重生', '战神', '神医', '逆袭']
+PAGE_SIZE = 20
 
 
-def _get(path, params=None):
-    p = dict(params or {})
-    p['apikey'] = APIKEY
-    url = '%s/%s' % (API.rstrip('/'), path.lstrip('/'))
-    r = requests.get(url, params=p, headers=HEADERS, timeout=15)
-    if r.status_code != 200:
-        return {}
-    try:
-        return r.json()
-    except Exception:
-        return {}
-
-
-def _pic(it):
-    """海报：pic.large 最稳；片单接口只给 cover_url，且是 m/public 小图，
-    换成 m_ratio_poster 才是竖版海报，否则卡片是横条。"""
-    pic = it.get('pic')
-    u = ''
-    if isinstance(pic, dict):
-        u = pic.get('large') or pic.get('normal') or pic.get('small') or ''
-    elif isinstance(pic, str):
-        u = pic
-    if not u:
-        u = it.get('cover_url') or ''
-    return u.replace('/view/photo/m/public/', '/view/photo/m_ratio_poster/public/')
-
-
-def _rating(it):
-    rt = it.get('rating')
-    if isinstance(rt, dict):
-        v = rt.get('value')
-        if isinstance(v, (int, float)) and v:
-            return float(v)
-    return 0.0
-
-
-def _split_sub(it):
-    """card_subtitle 形如「2026 / 西班牙 / 剧情 悬疑 / 导演 / 演员」"""
-    parts = [x.strip() for x in str(it.get('card_subtitle') or '').split('/')]
-    year = parts[0] if parts and re.match(r'^\d{4}$', parts[0]) else str(it.get('year') or '')
-    area = parts[1] if len(parts) > 1 else ''
-    genre = parts[2] if len(parts) > 2 else ''
-    return year, area, genre
-
-
-def _card(it):
-    """三种返回体（hot_gaia / recommend / subject_collection）归一成一张卡。"""
-    sid = str(it.get('id') or '')
-    if not sid:
-        return None
-    year, area, genre = _split_sub(it)
-    score = _rating(it)
-    cm = it.get('comment')
-    if isinstance(cm, dict):
-        cm = cm.get('comment') or ''
-    desc = str(cm or it.get('description') or '').strip()
-    rank = it.get('rank')
-    remark = ('★%.1f' % score) if score else ''
-    if rank and isinstance(rank, int) and rank > 0:
-        remark = ('No.%d %s' % (rank, remark)).strip()
-    card = {
-        'vod_id': sid,
-        'vod_name': str(it.get('title') or '').strip(),
-        'vod_pic': _pic(it),
-        'vod_remarks': remark,
-        'vod_year': year,
-        'vod_area': area,
-        'vod_content': desc,
-    }
-    if genre:
-        card['vod_remarks'] = (card['vod_remarks'] + ' ' + genre).strip()
-    if not card['vod_name']:
-        return None
-    return card
+def _rand(n=16):
+    return ''.join(random.choice(string.ascii_lowercase + string.digits) for _ in range(n))
 
 
 class Spider(object):
     def __init__(self):
-        self.host = API
+        self.host = HOST
+        self.token = ''
         self.extend = ''
+
+    # ---------------------------------------------------------------- 基建
+    def _headers(self, with_token=True):
+        h = {
+            'version': VERSION,
+            'content-type': 'application/x-www-form-urlencoded',
+            'user-agent': UA,
+            'package_name': APPID,
+            'channelNum': CHANNEL,
+        }
+        if with_token and self.token:
+            h['access_token'] = self.token
+        return h
+
+    def _login(self):
+        """免注册登录：随便给个 code 就发游客 token，不需要手机号"""
+        form = {
+            'code': _rand(16),
+            'phoneOs': '1',
+            'phoneBrand': 'OPPO_PGAM10_ANDROID_12',
+            'appId': APPID,
+            'channelNum': CHANNEL,
+        }
+        try:
+            r = requests.post(HOST + '/api/fastApp/nologin/getOpenidByCode',
+                              data=form, headers=self._headers(False), timeout=15)
+            j = r.json()
+        except Exception:
+            return ''
+        res = j.get('results') or {}
+        sv = res.get('sessionVO') or res.get('sessionVo') or {}
+        return str(sv.get('accessToken') or '')
+
+    def _post(self, path, form):
+        """带 token 的 POST；token 失效（code!=0）就重登一次再试"""
+        if not self.token:
+            self.token = self._login()
+        for attempt in (0, 1):
+            try:
+                r = requests.post(HOST + path, data=form,
+                                  headers=self._headers(True), timeout=20)
+                j = r.json()
+            except Exception:
+                return {}
+            if str(j.get('code')) == '0':
+                return j.get('results') or {}
+            if attempt == 0:
+                self.token = self._login()
+                if not self.token:
+                    return {}
+                continue
+            return {}
+        return {}
 
     def init(self, extend=''):
         self.extend = extend or ''
+        self.token = self._login()
         return None
 
     def getName(self):
-        return '豆瓣榜单'
+        return '追番社'
 
     def isVideoFormat(self, url):
         return False
@@ -165,97 +126,88 @@ class Spider(object):
 
     # ---------------------------------------------------------------- 首页
     def homeContent(self, filter=False):
-        classes = [{'type_id': k, 'type_name': n} for k, n, _, _ in CLASSES]
-        return {'class': classes, 'filters': {}}
+        return {
+            'class': [{'type_id': k, 'type_name': k} for k in CLASSES],
+            'filters': {},
+        }
 
     def homeVideoContent(self):
-        r = self.categoryContent('hot_movie', '1', False, {})
-        return {'list': r.get('list') or []}
+        return {'list': (self.categoryContent(CLASSES[0], '1', False, {}).get('list') or [])}
 
     # ---------------------------------------------------------------- 分类
     def categoryContent(self, tid, pg, filter=False, extend=None):
-        tid = str(tid or 'hot_movie')
-        if tid not in CMAP:
-            tid = 'hot_movie'
-        name, path, extra = CMAP[tid]
+        key = str(tid or '').strip() or CLASSES[0]
         try:
             page = max(1, int(pg))
         except Exception:
             page = 1
-        start = (page - 1) * PAGE
-
-        params = {'start': start, 'count': PAGE}
-        params.update(extra)
-        j = _get(path, params)
-
-        # 片单接口把条目放在 subject_collection_items，其余放在 items
-        raw = j.get('items')
-        if raw is None:
-            raw = j.get('subject_collection_items') or []
+        # 接口不认分页（page=2 与 page=1 同结果），只有第一页给数据
+        if page > 1:
+            return {'list': [], 'page': page, 'pagecount': 1, 'limit': PAGE_SIZE, 'total': 0}
+        res = self._post('/api/fastApp/drama/search',
+                         {'keyword': key, 'page': 1, 'pageSize': PAGE_SIZE})
+        raw = res.get('list') or []
         lst = []
         for it in raw:
             if not isinstance(it, dict):
                 continue
-            c = _card(it)
-            if c:
-                lst.append(c)
-
-        total = j.get('total')
-        try:
-            total = int(total or 0)
-        except Exception:
-            total = 0
-        if total <= 0:
-            total = start + len(lst) + (PAGE if len(lst) >= PAGE else 0)
-
+            did = it.get('id')
+            name = str(it.get('dramaName') or '').strip()
+            if not did or not name:
+                continue
+            total = it.get('seriesNumAll') or 0
+            upd = it.get('seriesNumUpdate') or 0
+            remark = ''
+            if total:
+                remark = ('更新至%d集/共%d集' % (upd, total)) if upd and upd < total else ('共%d集' % total)
+            lst.append({
+                'vod_id': str(did),
+                'vod_name': name,
+                'vod_pic': str(it.get('dramaCover') or ''),
+                'vod_remarks': remark,
+                'vod_content': str(it.get('dramaIntroduce') or ''),
+            })
         return {
             'list': lst,
-            'page': page,
-            'pagecount': max(1, (total + PAGE - 1) // PAGE),
-            'limit': PAGE,
-            'total': total,
+            'page': 1,
+            'pagecount': 1,
+            'limit': PAGE_SIZE,
+            'total': len(lst),
         }
 
     # ---------------------------------------------------------------- 详情
     def detailContent(self, ids):
         vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
         vid = str(vid or '').strip()
-        if not re.match(r'^\d+$', vid):
+        if not vid:
             return {'list': []}
-        j = _get('subject/%s' % vid, {})
-        if not j or not j.get('title'):
+        res = self._post('/api/fastApp/drama/getDrama', {'id': vid})
+        d = res.get('dramaObj') or {}
+        if not d:
             return {'list': []}
-
-        title = str(j.get('title') or '')
-        year, area, genre = _split_sub(j)
-        genres = j.get('genres') or []
-        countries = j.get('countries') or []
-        directors = [x.get('name') for x in (j.get('directors') or []) if isinstance(x, dict)]
-        actors = [x.get('name') for x in (j.get('actors') or []) if isinstance(x, dict)]
-        score = _rating(j)
-        intro = str(j.get('intro') or '').strip()
-        pubdate = ' / '.join([str(x) for x in (j.get('pubdate') or [])][:2])
-
-        tip = ('【说明】本条目来自豆瓣，只提供资料与榜单，不含片源。'
-               '要看片请在壳里用采集源搜「%s」。\n\n' % title)
-        body = '%s\n%s' % (intro, ('上映：' + pubdate) if pubdate else '')
-
+        # 选集在 results.seriesList，不是 dramaObj.seriesList —— 这点最容易写错
+        series = res.get('seriesList') or []
+        segs = []
+        for s in series:
+            if not isinstance(s, dict):
+                continue
+            u = str(s.get('url') or '').strip()
+            if not u.startswith('http'):
+                continue
+            n = str(s.get('seriesNum') or len(segs) + 1)
+            segs.append('第%s集$%s' % (n, u))
+        name = str(d.get('dramaName') or '')
+        total = d.get('seriesNumAll') or len(segs)
         one = {
             'vod_id': vid,
-            'vod_name': title,
-            'vod_pic': _pic(j),
-            'vod_year': year,
-            'vod_area': ' / '.join([str(x) for x in countries[:2]]) or area,
-            'vod_lang': ' / '.join([str(x) for x in (j.get('languages') or [])][:2]),
-            'vod_remarks': ('★%.1f' % score) if score else '',
-            'vod_actor': ','.join([str(x) for x in actors if x][:12]),
-            'vod_director': ','.join([str(x) for x in directors if x][:3]),
-            'vod_content': tip + body,
-            'vod_type': ' / '.join([str(x) for x in (genres or ([genre] if genre else []))]),
-            # 线路留空：豆瓣不放片源。留空壳端显示「暂无线路」，
-            # 给 parse:1 会让播放器一直转圈，那是假绿。
-            'vod_play_from': '',
-            'vod_play_url': '',
+            'vod_name': name,
+            'vod_pic': str(d.get('dramaCover') or ''),
+            'vod_year': str(d.get('releaseDate') or '')[:4],
+            'vod_remarks': ('共%s集' % total) if total else '',
+            'vod_content': str(d.get('dramaIntroduce') or ''),
+            'vod_type': '短剧',
+            'vod_play_from': '追番社' if segs else '',
+            'vod_play_url': '#'.join(segs),
         }
         return {'list': [one]}
 
@@ -264,50 +216,63 @@ class Spider(object):
         key = str(key or '').strip()
         if not key:
             return {'list': []}
-        j = _get('search/weixin', {'q': key, 'start': 0, 'count': 20})
-        out, seen = [], set()
-        for it in (j.get('items') or []):
+        res = self._post('/api/fastApp/drama/search',
+                         {'keyword': key, 'page': 1, 'pageSize': PAGE_SIZE})
+        out = []
+        for it in (res.get('list') or []):
             if not isinstance(it, dict):
                 continue
-            # 搜索结果混着片单(doulist_cards)、人物、日记。target.target_type
-            # 在实际响应里是 None，判不了类型，只能看外层 layout：subject
-            # 才是影视条目，其余一律跳过。
-            if str(it.get('layout') or '') != 'subject':
+            did = it.get('id')
+            name = str(it.get('dramaName') or '').strip()
+            if not did or not name:
                 continue
-            tgt = it.get('target')
-            if not isinstance(tgt, dict):
-                continue
-            if not re.match(r'^\d+$', str(tgt.get('id') or '')):
-                continue
-            c = _card(tgt)
-            if c and c['vod_id'] not in seen:
-                seen.add(c['vod_id'])
-                out.append(c)
+            total = it.get('seriesNumAll') or 0
+            out.append({
+                'vod_id': str(did),
+                'vod_name': name,
+                'vod_pic': str(it.get('dramaCover') or ''),
+                'vod_remarks': ('共%d集' % total) if total else '',
+                'vod_content': str(it.get('dramaIntroduce') or ''),
+            })
         return {'list': out}
 
     # ---------------------------------------------------------------- 播放
     def playerContent(self, flag, pid, vipFlags=None):
-        # 明确不播，而不是假装能解析
+        u = str(pid or '').strip()
+        # 壳端可能把「第1集$地址」整段递进来
+        if '$' in u:
+            u = u.rsplit('$', 1)[-1].strip()
+        if u.startswith('http'):
+            return {
+                'parse': 0,
+                'jx': 0,
+                'url': u,
+                'header': {'User-Agent': UA},
+            }
         return {'parse': 1, 'jx': 0, 'url': '', 'header': ''}
 
 
 if __name__ == '__main__':
     s = Spider()
     s.init('')
-    print('name  :', s.getName())
+    print('token:', (s.token[:24] + '...') if s.token else '(空)')
     h = s.homeContent(False)
-    print('class :', len(h.get('class') or []), '个分类')
-    for tid, nm in [('hot_movie', '热门电影'), ('hot_tv', '热播剧集'),
-                    ('rank_movie', '电影榜单')]:
-        c = s.categoryContent(tid, '1', False, {})
-        lst = c.get('list') or []
-        print('  %-6s %2d 条 total=%-5s 首条=%s %s'
-              % (nm, len(lst), c.get('total'), (lst[0]['vod_name'] if lst else '-'),
-                 (lst[0]['vod_remarks'] if lst else '')))
-    d = s.detailContent(['37854570'])
-    one = (d.get('list') or [{}])[0]
-    print('detail:', one.get('vod_name'), '|', one.get('vod_year'), '|',
-          (one.get('vod_actor') or '')[:30])
-    se = s.searchContent('狂飙', False, 1)
-    print('search:', len(se.get('list') or []), '条',
-          (se.get('list') or [{}])[0].get('vod_name') if se.get('list') else '')
+    print('class:', len(h.get('class') or []), '个 ->',
+          ' / '.join([c['type_name'] for c in h.get('class') or []]))
+    for k in CLASSES[:3]:
+        c = s.categoryContent(k, '1', False, {})
+        l = c.get('list') or []
+        print('  %-4s %2d 条 首条=%s %s' % (k, len(l), (l[0]['vod_name'][:22] if l else '-'),
+                                            (l[0]['vod_remarks'] if l else '')))
+    se = s.searchContent('战神', False, 1)
+    print('search:', len(se.get('list') or []), '条')
+    if se.get('list'):
+        vid = se['list'][0]['vod_id']
+        d = (s.detailContent([vid]).get('list') or [{}])[0]
+        urls = str(d.get('vod_play_url') or '')
+        n = len([x for x in urls.split('#') if x])
+        print('detail:', d.get('vod_name'), '| 线路:', d.get('vod_play_from'), '| 集数:', n)
+        if n:
+            first = urls.split('#')[0]
+            r = s.playerContent(d.get('vod_play_from'), first, None)
+            print('play  :', r.get('parse'), str(r.get('url'))[:90])
