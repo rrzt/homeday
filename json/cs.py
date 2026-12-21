@@ -1,55 +1,177 @@
-# coding=utf-8
-# ================== 影视·正经·小鸡看看 · TVBox ==================
-# 🏷️ 源头：软件 小鸡看看 App(com.xmoebr.bdx v1.0.5) / TV版(com.kankan.tv) 接口 https://xjggg.top/api.php/app
-# 👤 作者：无聊  |  📅 2026-10-28
-# 🏷️ 平台：TVBox / 影视仓  ·  csp_Spider
-# 🔍 站型：Expo/RN 壳 App + PHP API，全接口强制五头签名(x-aid/x-ave/x-time/x-nonc/x-sign)
-# 🎬 关键：签名 = SHA256(finger&id&nonce&sk&time&v)，sk 与证书指纹从 TV 版 APK 逆向得出
-#        http://... 播放令牌(加密) → /app/decode/url 换真直链
-# 📦 内容：视频（电影/剧集/动漫/综艺，多线路 7 条）
-# ==========================================================
-import sys
-import json
-import time
-import random
-import hashlib
-import base64
-import re
-import ssl
-import gzip
-import http.client
-import urllib.parse
+# -*- coding: utf-8 -*-
+# 由 tvtool 从 Kishuto261211.py 导出的单源：XiaojiSpider（tag=xj）
+# 原文件未改动；本文件可直接放影视仓，也可再被 tvtool 合并
 
-sys.path.append('..')
-
-# ---------------- 签名材料（逆向 libsecurity-bridge.so / TV 版 dex 得出）----------------
-APP_ID = "com.kankan.tv"
-APP_VER = "105"
-SK = "SK-sk_13oXDZ7u9j2Tk1c0cawWVFfO"
-FINGER = "SF-F5F11CB15897115AE6BCFE063C288F730CA865588F572C780A3E8477D0DD3776"
-# ---------------- 设备号池（★无限解析的核心★）----------------
-# decode/url 是「每设备每日 N 次」的配额制（实测：单枚设备连解 60 次仍未到顶；
-# 但一枚设备被榨干后当日恒返回 code 429 "今日解析次数已用完，请明天00:00后再试"）。
-# 服务端只认 x-device-id 头，不校验设备唯一性 / 不与账号绑定 → 换一枚 UUID4 立刻恢复。
-# 几千人共用一份源 = 几千台「同一设备」，一枚设备几小时就被榨干 → 必须池化 + 轮转：
-#   · POOL_SIZE 枚设备轮转使用，压力摊开，单枚寿命 × POOL_SIZE
-#   · 429 立即拉黑该枚、换下一枚，永不中断
-#   · 设备号落盘到 hiker 数据目录，跨重启复用（避免重启把好设备全丢掉）
-import uuid as _uuid
 import threading as _th
+import uuid as _uuid
+import base64
+import sys, json, base64, ssl, time, random, re, string, uuid, html
+import hashlib
+import json
+import random
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import urllib.request, urllib.error, urllib.parse
+import http.client as xj_http
+import gzip
+import ssl
+
+try:
+    from base.spider import Spider as _BaseSpider
+except Exception:
+    _BaseSpider = object
+
+_NOTE_MAX = 60
+
+_ERRS = []
+
+def _note(kind, where='', detail=''):
+    try:
+        _ERRS.append((time.time(), str(kind)[:40], str(where)[:80],
+                      str(detail)[:200]))
+        if len(_ERRS) > _NOTE_MAX:
+            del _ERRS[:_NOTE_MAX // 3]
+    except Exception:
+        pass
+
+def _xtime(a):
+    a <<= 1
+    return (a ^ 0x1B) & 0xFF if a & 0x100 else a
+
+def _gmul(a, b):
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return r
+
+_SBOX = None
+
+def _aes_tables():
+    global _SBOX, _INV_SBOX
+    if _SBOX is not None:
+        return
+    exp = [0] * 256
+    log = [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x = _gmul(x, 0x03)
+    sb = [0] * 256
+    ib = [0] * 256
+    for i in range(256):
+        inv = 0 if i == 0 else exp[(255 - log[i]) % 255]
+        t = inv
+        s = inv
+        for _ in range(4):
+            s = ((s << 1) | (s >> 7)) & 0xFF
+            t ^= s
+        sb[i] = t ^ 0x63
+        ib[sb[i]] = i
+    _SBOX = bytes(sb)
+    _INV_SBOX = bytes(ib)
+
+def _expand_key(key):
+    """支持 16(128)/24(192)/32(256) 字节密钥，返回轮密钥列表。"""
+    _aes_tables()
+    nk = len(key) // 4
+    if nk not in (4, 6, 8):
+        raise ValueError('bad aes key length')
+    total = 4 * (nk + 7)
+    w = [list(key[i * 4:i * 4 + 4]) for i in range(nk)]
+    rcon = 1
+    for i in range(nk, total):
+        t = list(w[i - 1])
+        if i % nk == 0:
+            t = t[1:] + t[:1]
+            t = [_SBOX[b] for b in t]
+            t[0] ^= rcon
+            rcon = _xtime(rcon)
+        elif nk > 6 and i % nk == 4:
+            t = [_SBOX[b] for b in t]
+        w.append([w[i - nk][j] ^ t[j] for j in range(4)])
+    return [sum(w[i:i + 4], []) for i in range(0, total, 4)]
+
+def _shift_rows(state, encrypt):
+    out = [0] * 16
+    for r in range(4):
+        for c in range(4):
+            out[r + 4 * c] = state[r + 4 * ((c + (r if encrypt else -r)) % 4)]
+    return out
+
+def _mix_columns(state):
+    out = state[:]
+    for c in range(4):
+        a = out[0 + 4 * c]
+        b = out[1 + 4 * c]
+        d = out[2 + 4 * c]
+        e = out[3 + 4 * c]
+        t = a ^ b ^ d ^ e
+        out[0 + 4 * c] = a ^ t ^ _xtime(a ^ b)
+        out[1 + 4 * c] = b ^ t ^ _xtime(b ^ d)
+        out[2 + 4 * c] = d ^ t ^ _xtime(d ^ e)
+        out[3 + 4 * c] = e ^ t ^ _xtime(e ^ a)
+    return out
+
+def _enc_block(block, rk):
+    nr = len(rk) - 1
+    st = [s ^ k for s, k in zip(block, rk[0])]
+    for r in range(1, nr):
+        st = [_SBOX[b] for b in st]
+        st = _shift_rows(st, True)
+        st = _mix_columns(st)
+        st = [s ^ k for s, k in zip(st, rk[r])]
+    st = [_SBOX[b] for b in st]
+    st = _shift_rows(st, True)
+    return bytes([s ^ k for s, k in zip(st, rk[nr])])
+
+jzv5_CTX = ssl.create_default_context()
+
+try:
+    import gzip
+except Exception:
+    gzip = None
+
+try:
+    import ssl
+except Exception:
+    ssl = None
+
+APP_ID = "com.kankan.tv"
+
+APP_VER = "105"
+
+SK = "SK-sk_13oXDZ7u9j2Tk1c0cawWVFfO"
+
+FINGER = "SF-F5F11CB15897115AE6BCFE063C288F730CA865588F572C780A3E8477D0DD3776"
+
+XJ_USER_TOKEN = 'YzcyZWZhZGViYjliY2ViNjNkMzhlOTcxOTcyYjhiYjA1MWJlMDA4Mjc1ZWFmYzZjOWFhMDNlNTQ5ZjQ1MzY3NXw0NzU1NHx6eGN2Ym5tMTIzNDU2Nzh8MTc5NDQwODYyMw=='
 
 POOL_SIZE = 12          # 同时轮转的设备数（越大越抗压，但要平衡风控观感）
-_DEV_LOCK = _th.Lock()
-_DEV_POOL = []          # 可用设备号列表
-_DEV_IDX = 0            # 轮转游标
-_DEV_BAD = {}           # device -> 失效日期，跨天自动解封
-_DEV_DAY = time.strftime("%Y-%m-%d")
-_DEV_CACHE = "xjk_dev_pool.json"
 
+_DEV_LOCK = _th.Lock()
+
+_DEV_POOL = []          # 可用设备号列表
+
+_DEV_IDX = 0            # 轮转游标
+
+_DEV_BAD = {}           # device -> 失效日期，跨天自动解封
+
+_DEV_DAY = time.strftime("%Y-%m-%d")
+
+_DEV_CACHE = "xjk_dev_pool.json"
 
 def _new_device():
     return "uuid-" + str(_uuid.uuid4())
-
 
 def _dev_newday():
     global _DEV_DAY
@@ -58,16 +180,14 @@ def _dev_newday():
         _DEV_DAY = d
         _DEV_BAD.clear()
 
-
 def _dev_save():
     """设备池落盘（壳环境可能无写权限，失败静默）。"""
     try:
         open(_DEV_CACHE, "w").write(json.dumps({
             "day": _DEV_DAY, "pool": _DEV_POOL, "bad": list(_DEV_BAD.keys())
         }))
-    except Exception:
-        pass
-
+    except Exception as _e:
+        _note('swallow', '_dev_save', _e)
 
 def _dev_load():
     """跨重启复用设备号：昨日的好设备今天多半还有额度。"""
@@ -79,9 +199,8 @@ def _dev_load():
         if obj.get("day") == _DEV_DAY:
             _DEV_BAD = dict((b, _DEV_DAY) for b in bad if isinstance(b, str))
         _DEV_POOL = [d for d in pool if d not in _DEV_BAD]
-    except Exception:
-        pass
-
+    except Exception as _e:
+        _note('swallow', '_dev_load', _e)
 
 def _dev_fill():
     """补足池到一个足够大的规模。"""
@@ -90,7 +209,6 @@ def _dev_fill():
         if n in _DEV_BAD or n in _DEV_POOL:
             continue
         _DEV_POOL.append(n)
-
 
 def _dev_get():
     """轮转取一枚设备号（分散压力，避免单枚被快速榨干）。"""
@@ -102,7 +220,6 @@ def _dev_get():
         _dev_fill()
         _DEV_IDX = (_DEV_IDX + 1) % len(_DEV_POOL)
         return _DEV_POOL[_DEV_IDX]
-
 
 def _dev_fail(dev):
     """该设备今日配额耗尽 → 拉黑并补新号，返回下一枚。"""
@@ -116,33 +233,35 @@ def _dev_fail(dev):
         _dev_save()
         return _DEV_POOL[0]
 
-
 def _dev_ok(dev):
     """解码成功：只做记账，不打断轮转（保持压力分散）。"""
     with _DEV_LOCK:
         if dev and dev not in _DEV_POOL and dev not in _DEV_BAD:
             _DEV_POOL.append(dev)
 
-
 _dev_load()
+
 _dev_fill()
+
 DEVICE = _DEV_POOL[0]
-UA = "okhttp/4.12.0"
+
+XJ_UA = "okhttp/4.12.0"
+
 PLAY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-# 主域名 + 逆出的备用端点（App 内置 endpointConfig 加密块解出的两枚 API 域名）
 HOSTS = [
     ("xjggg.top", 443),
     ("50.118.186.185", 8090),
     ("179.255.99.4", 8090),
 ]
 
-# 端点自愈：主域名全挂时，从这几个公开配置页解出最新 API 端点（App 同款流程）
 ENDPOINT_SOURCES = [
     "https://res.cloudinary.com/wygbngdd/raw/upload/1.txt",
     "https://anotepad.com/notes/wcqhmtf9",
 ]
+
 EP_AES_KEY = "3EoMYcMw9X1igBsCb7CLCTKGTqWv9OpAAJr2xGa3co0="
+
 EP_AAD = "TVAPP_ENDPOINT_CONFIG_V1:TVAPP:production:A256GCM\x00"
 
 CATS = [
@@ -151,7 +270,9 @@ CATS = [
     ("c_anime", "🌸动漫", "动漫"),
     ("c_show", "🎤综艺", "综艺"),
 ]
+
 RANK_TID = "c_rank"
+
 RANK_NAME = "🔥排行榜"
 
 YEAR_ALL = ["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018",
@@ -192,97 +313,13 @@ FILTER_DEF = {
 
 SORTS = [("", "默认"), ("hot", "最热"), ("score", "评分"), ("time", "最新")]
 
-# 显示名 → 真实 vodFrom（decode 接口只认真实 from，传显示名会返回"未知的vodFrom类型"）
 FRM_ALIAS = {
     "ZJ4K": "zijianm3u8", "BB蓝光": "BBA", "QS蓝光": "qsvip",
     "ZY蓝光": "zy1080_01", "JD4K": "JD4K", "TM蓝光": "tmdb", "NBY": "NBY",
 }
-# token 前缀 → 真实 vodFrom（从 token 自身反推，比线路名更可靠）
+
 TOK_FRM = {"zijian": "zijianm3u8", "qqqq": "BBA", "qsvip": "qsvip",
            "JD": "JD4K", "tmdb": "tmdb", "NBY": "NBY"}
-
-
-# ---------------- 纯标准库 AES-256（只为解 App 端点配置，GCM 数据段=CTR） ----------------
-def _xt(a):
-    a <<= 1
-    return (a ^ 0x1b) & 0xff if a & 0x100 else a
-
-
-def _gmul(a, b):
-    r = 0
-    for _ in range(8):
-        if b & 1:
-            r ^= a
-        a = _xt(a)
-        b >>= 1
-    return r
-
-
-def _gpow(a, n):
-    r = 1
-    while n:
-        if n & 1:
-            r = _gmul(r, a)
-        a = _gmul(a, a)
-        n >>= 1
-    return r
-
-
-def _mk_sbox():
-    box = [0] * 256
-    for i in range(256):
-        x = _gpow(i, 254) if i else 0
-        s = x
-        for _ in range(4):
-            x = ((x << 1) | (x >> 7)) & 0xff
-            s ^= x
-        box[i] = s ^ 0x63
-    return box
-
-
-_SBOX = _mk_sbox()
-
-
-def _aes_expand(key):
-    nk = len(key) // 4
-    nr = nk + 6
-    w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
-    rc = 1
-    for i in range(nk, 4 * (nr + 1)):
-        t = list(w[i - 1])
-        if i % nk == 0:
-            t = t[1:] + t[:1]
-            t = [_SBOX[b] for b in t]
-            t[0] ^= rc
-            rc = _xt(rc)
-        elif nk > 6 and i % nk == 4:
-            t = [_SBOX[b] for b in t]
-        w.append([w[i - nk][j] ^ t[j] for j in range(4)])
-    return w, nr
-
-
-def _aes_block(w, nr, blk):
-    s = [[blk[4 * c + r] ^ w[c][r] for c in range(4)] for r in range(4)]
-    for rnd in range(1, nr + 1):
-        s = [[_SBOX[s[r][c]] for c in range(4)] for r in range(4)]
-        for r in range(1, 4):
-            s[r] = s[r][r:] + s[r][:r]
-        if rnd != nr:
-            for c in range(4):
-                a = [s[r][c] for r in range(4)]
-                s[0][c] = _gmul(a[0], 2) ^ _gmul(a[1], 3) ^ a[2] ^ a[3]
-                s[1][c] = a[0] ^ _gmul(a[1], 2) ^ _gmul(a[2], 3) ^ a[3]
-                s[2][c] = a[0] ^ a[1] ^ _gmul(a[2], 2) ^ _gmul(a[3], 3)
-                s[3][c] = _gmul(a[0], 3) ^ a[1] ^ a[2] ^ _gmul(a[3], 2)
-        for c in range(4):
-            for r in range(4):
-                s[r][c] ^= w[rnd * 4 + c][r]
-    out = bytearray(16)
-    for c in range(4):
-        for r in range(4):
-            out[4 * c + r] = s[r][c]
-    return bytes(out)
-
 
 def _aes_ctr(key, nonce, data):
     w, nr = _aes_expand(key)
@@ -295,11 +332,9 @@ def _aes_ctr(key, nonce, data):
         ctr += 1
     return bytes(out)
 
-
 def _b64u(s):
     s = s.strip().replace("-", "+").replace("_", "/")
     return base64.b64decode(s + "=" * ((4 - len(s) % 4) % 4))
-
 
 class Spider(object):
     def __init__(self):
@@ -333,7 +368,7 @@ class Spider(object):
         return
 
     # ---------------- 签名 ----------------
-    def _sig_headers(self, dev=None):
+    def _sig_headers(self, dev=None, auth=False):
         dev = dev or DEVICE
         ts = int(time.time() * 1000)
         nonce = hashlib.sha256(dev.encode()).hexdigest()[:8]
@@ -341,7 +376,7 @@ class Spider(object):
         raw = "finger=%s&id=%s&nonce=%s&sk=%s&time=%s&v=%s" % (
             FINGER, APP_ID, nonce, SK, str(ts), APP_VER)
         sign = hashlib.sha256(raw.encode()).hexdigest().upper()
-        return {
+        headers = {
             "x-aid": APP_ID,
             "x-ave": APP_VER,
             "x-time": str(ts),
@@ -354,8 +389,11 @@ class Spider(object):
             "x-update-id": "embedded",
             "Accept": "application/json",
             "Accept-Encoding": "identity",
-            "User-Agent": UA,
+            "User-Agent": XJ_UA,
         }
+        if auth and XJ_USER_TOKEN:
+            headers["x-user-token"] = XJ_USER_TOKEN
+        return headers
 
     # ---------------- HTTP ----------------
     def _raw(self, host, port, path, headers, timeout=15):
@@ -363,9 +401,9 @@ class Spider(object):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         if port == 443:
-            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+            conn = xj_http.HTTPSConnection(host, port, timeout=timeout, context=ctx)
         else:
-            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+            conn = xj_http.HTTPSConnection(host, port, timeout=timeout, context=ctx)
         conn.request("GET", path, headers=headers)
         resp = conn.getresponse()
         body = resp.read()
@@ -373,8 +411,8 @@ class Spider(object):
         if "gzip" in enc:
             try:
                 body = gzip.decompress(body)
-            except Exception:
-                pass
+            except Exception as _e:
+                _note('swallow', 'Spider._raw', _e)
         conn.close()
         return resp.status, body
 
@@ -397,7 +435,9 @@ class Spider(object):
                 dev = _dev_get()
                 for att in range(3):
                     try:
-                        st, body = self._raw(host, port, path, self._sig_headers(dev))
+                        st, body = self._raw(
+                            host, port, path,
+                            self._sig_headers(dev, 'decode/url' in path))
                         conn_fail = 0
                         if st != 200:
                             last = "http %s" % str(st)
@@ -492,7 +532,7 @@ class Spider(object):
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 pu = urllib.parse.urlparse(src)
-                conn = http.client.HTTPSConnection(pu.hostname, 443, timeout=12, context=ctx)
+                conn = xj_http.HTTPSConnection(pu.hostname, 443, timeout=12, context=ctx)
                 conn.request("GET", pu.path + ("?" + pu.query if pu.query else ""),
                              headers={"User-Agent": PLAY_UA})
                 resp = conn.getresponse()
@@ -712,6 +752,11 @@ class Spider(object):
             if f == "qsvip":
                 lines[idx] = ("%s(可能失效)" % nm, f, eps)
 
+        # 只保留 4K 线路（其余线路不进详情页）
+        lines = [x for x in lines
+                 if "4K" in str(x[0] or "").upper()
+                 or "4K" in str(x[1] or "").upper()]
+
         froms = []
         urls = []
         for nm, f, eps in lines:
@@ -872,7 +917,7 @@ class Spider(object):
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
-            conn = http.client.HTTPSConnection(pu.hostname, pu.port or 443,
+            conn = xj_http.HTTPSConnection(pu.hostname, pu.port or 443,
                                                timeout=15, context=ctx)
             path = (pu.path or "/") + ("?" + pu.query if pu.query else "")
             conn.request("GET", path, headers=headers)
@@ -886,3 +931,15 @@ class Spider(object):
         except Exception as e:
             print("[xjk] proxy", e)
             return [404, "text/plain", {}, b"err"]
+
+g_expand_key = _expand_key
+
+_aes_encrypt_block = _enc_block
+
+def _aes_expand(key):
+    rk = _expand_key(key)
+    return rk, len(rk) - 1
+
+def _aes_block(rk, nr, blk):
+    return _enc_block(blk, rk)
+
