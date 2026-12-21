@@ -1,274 +1,504 @@
-# coding=utf-8
-"""
-TVBox / 影视仓 Python 爬虫源 —— 练习版
-站点: 暴风资源 (4K 资源站, 苹果CMS v10 标准 JSON API)
-API : https://bfzyapi.com/api.php/provide/vod
-
-学习要点 (来自 30剧集网 / 趣谷 / 黑米影视 三个范本):
-1. 趣谷思路: 不解析 HTML, 直接走 App/CMS 的 JSON 接口, 数据干净、抗模板改版
-2. 多层降级: requests -> urllib; 主域名失败不重试死磕, 全接口 try-except 返回空结构
-3. 去重贯穿始终 (seen 集合)
-4. homeContent 下发 filters (类型/年份/地区), categoryContent 拼 API 参数实现筛选
-5. playerContent 直链检测 (.m3u8/.mp4) 直接返回 parse=0
-6. 分页语义: pagecount 用于客户端翻页判断, 满页则假定还有下一页
-"""
+# coding: utf-8
+# 片库4K（4k01.pianku.online）· Newbox / TVBox / FongMi Python 站源
+# 站点类型：MACCMS 静态化 HTML 站（Cloudflare 后面，纯标准库即可抓取）。
+# 路由：
+#   分类 /vodtype/{tid}.html ，分页 /vodtype/{tid}-{pg}.html
+#   详情 /voddetail/{id}.html
+#   搜索 /vodsearch/-------------.html?wd={关键词}
+#   播放 /vodplay/{id}-{sid}-{nid}.html  → 页内 var player_aaaa={...url:官方链接...}
+# 播放方案（用网站自己的解析后端，不依赖任何第三方解析器/小白）：
+#   站点播放页 var player_aaaa.url 是官方平台链接（youku/qq/bili...）。
+#   同系（lyyytv）站点的自解析后端：
+#       http://4kzj.lyyytv.cn/api/index?parsesId=1&appid=10001&videoUrl={官方链接}
+#   返回 {"code":200,"url":"https://baidu.con/<16位key><base64密文>"}，
+#   用前16字符当 key/iv 做 AES-CBC 解密，得到真实 m3u8/mpd 直链（api.69mzf.cn 等）。
+#   全流程纯标准库实现，无第三方依赖。
 import re
 import json
+import time
+import base64
 import urllib.parse
 import urllib.request
 
 try:
-    import requests
-except Exception:
-    requests = None
-
-try:
     from base.spider import Spider as BaseSpider
 except Exception:
-    class BaseSpider:
-        def init(self, extend=""):
-            pass
-
-
-HOST = "https://bfzyapi.com"
-API = HOST + "/api.php/provide/vod"
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-
-# 一级分类 (type_pid=0); 子分类用筛选里选, 不铺满导航栏
-CLASSES = [
-    {"type_id": "21", "type_name": "动作片"},
-    {"type_id": "22", "type_name": "喜剧片"},
-    {"type_id": "23", "type_name": "恐怖片"},
-    {"type_id": "24", "type_name": "科幻片"},
-    {"type_id": "25", "type_name": "爱情片"},
-    {"type_id": "26", "type_name": "剧情片"},
-    {"type_id": "27", "type_name": "战争片"},
-    {"type_id": "28", "type_name": "纪录片"},
-    {"type_id": "31", "type_name": "国产剧"},
-    {"type_id": "32", "type_name": "欧美剧"},
-    {"type_id": "33", "type_name": "香港剧"},
-    {"type_id": "34", "type_name": "韩国剧"},
-    {"type_id": "35", "type_name": "台湾剧"},
-    {"type_id": "36", "type_name": "日本剧"},
-    {"type_id": "37", "type_name": "海外剧"},
-    {"type_id": "40", "type_name": "国产动漫"},
-    {"type_id": "41", "type_name": "日韩动漫"},
-    {"type_id": "42", "type_name": "欧美动漫"},
-    {"type_id": "46", "type_name": "大陆综艺"},
-    {"type_id": "47", "type_name": "港台综艺"},
-    {"type_id": "49", "type_name": "欧美综艺"},
-    {"type_id": "65", "type_name": "短剧"},
-]
-
-# 筛选维度: 年份 (子分类已直挂导航, 不再重复"类型"维度)
-_YEAR_VALUES = [{"n": "全部", "v": ""}] + [
-    {"n": str(y), "v": str(y)} for y in range(2026, 2019, -1)]
-FILTERS = {str(tid): [{"key": "year", "name": "年份", "value": _YEAR_VALUES}]
-           for tid in [21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 40, 41, 42, 46, 47, 49, 65]}
-
-
-def _log(*args):
-    try:
-        import sys
-        sys.stderr.write("[暴风] " + " ".join(str(a) for a in args) + "\n")
-    except Exception:
+    class BaseSpider(object):
         pass
 
+HOST = "https://4k01.pianku.online"
+UA = "Mozilla/5.0 (Linux; Android 13; SM-S901B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-def _http(url, timeout=10):
-    """requests -> urllib 两级降级 (黑米思路), 失败返回空串不抛错"""
-    headers = {"User-Agent": UA, "Referer": HOST + "/"}
-    if requests:
-        try:
-            r = requests.get(url, headers=headers, timeout=timeout, verify=False)
-            if r.status_code == 200:
-                return r.text
-            return ""
-        except Exception:
-            pass
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", "ignore")
-    except Exception as e:
-        _log("请求失败", url[:80], repr(e)[:60])
+# 网站自解析后端（lyyytv 同系，parsesId=1 实测可解 youku/qq/bili）
+SITE_PARSE_API = "http://4kzj.lyyytv.cn/api/index?parsesId=1&appid=10001&videoUrl="
+DEC_PREFIX = "https://baidu.con/"
+# 网站自带的 LX 解析器入口（兜底用）
+SITE_PARSE = "jx.lxyy.club"
+
+# 分类导航（来自站点实际导航；tid 用站点真实 id）
+CATEGORIES = [
+    ("20", "电影"), ("21", "华语电影"), ("22", "欧美电影"), ("23", "日韩电影"),
+    ("24", "动作片"), ("25", "喜剧片"), ("26", "爱情片"), ("27", "科幻片"),
+    ("28", "恐怖片"), ("29", "悬疑片"), ("30", "犯罪片"), ("31", "战争片"),
+    ("32", "纪录片"), ("33", "武侠片"), ("34", "奇幻片"), ("35", "动画片"),
+    ("36", "其他片"), ("37", "剧集"), ("38", "国产剧"), ("39", "欧美剧"),
+    ("40", "日韩剧"), ("41", "港台剧"), ("42", "泰国剧"), ("43", "动漫"),
+    ("44", "国漫"), ("45", "综艺"), ("46", "综艺节目"), ("47", "短剧"),
+]
+
+FILTER_NAMES = {"class": "类型", "area": "地区", "lang": "语言", "year": "年份"}
+
+
+# ---------------------------------------------------------------- AES（解密网站解析结果，纯标准库）
+def _gmul(a, b):
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return p
+
+
+def _build_sbox():
+    inv = [0] * 256
+    for i in range(1, 256):
+        r, base, e = 1, i, 254
+        while e:
+            if e & 1:
+                r = _gmul(r, base)
+            base = _gmul(base, base)
+            e >>= 1
+        inv[i] = r
+
+    def rotl(x, n):
+        return ((x << n) | (x >> (8 - n))) & 0xFF
+
+    return [inv[i] ^ rotl(inv[i], 1) ^ rotl(inv[i], 2) ^ rotl(inv[i], 3) ^ rotl(inv[i], 4) ^ 0x63
+            for i in range(256)]
+
+
+SBOX = _build_sbox()
+INV_SBOX = [0] * 256
+for _i, _v in enumerate(SBOX):
+    INV_SBOX[_v] = _i
+RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36, 0x6C, 0xD8, 0xAB, 0x4D]
+
+
+class _AES(object):
+    def __init__(self, key):
+        if len(key) not in (16, 24, 32):
+            raise ValueError("bad key")
+        self.nk = len(key) // 4
+        self.nr = self.nk + 6
+        self.rk = self._expand(key)
+
+    def _expand(self, key):
+        w = [list(key[i:i + 4]) for i in range(0, len(key), 4)]
+        for i in range(self.nk, 4 * (self.nr + 1)):
+            t = list(w[i - 1])
+            if i % self.nk == 0:
+                t = t[1:] + t[:1]
+                t = [SBOX[b] for b in t]
+                t[0] ^= RCON[i // self.nk - 1]
+            elif self.nk > 6 and i % self.nk == 4:
+                t = [SBOX[b] for b in t]
+            w.append([w[i - self.nk][j] ^ t[j] for j in range(4)])
+        return w
+
+    def _add(self, s, rnd):
+        for c in range(4):
+            for r in range(4):
+                s[r][c] ^= self.rk[rnd * 4 + c][r]
+
+    def dec(self, block):
+        s = [[block[r + 4 * c] for c in range(4)] for r in range(4)]
+        self._add(s, self.nr)
+        for rnd in range(self.nr - 1, -1, -1):
+            for r in range(1, 4):
+                s[r] = s[r][-r:] + s[r][:-r]
+            for r in range(4):
+                for c in range(4):
+                    s[r][c] = INV_SBOX[s[r][c]]
+            self._add(s, rnd)
+            if rnd != 0:
+                for c in range(4):
+                    a0, a1, a2, a3 = s[0][c], s[1][c], s[2][c], s[3][c]
+                    s[0][c] = _gmul(a0, 14) ^ _gmul(a1, 11) ^ _gmul(a2, 13) ^ _gmul(a3, 9)
+                    s[1][c] = _gmul(a0, 9) ^ _gmul(a1, 14) ^ _gmul(a2, 11) ^ _gmul(a3, 13)
+                    s[2][c] = _gmul(a0, 13) ^ _gmul(a1, 9) ^ _gmul(a2, 14) ^ _gmul(a3, 11)
+                    s[3][c] = _gmul(a0, 11) ^ _gmul(a1, 13) ^ _gmul(a2, 9) ^ _gmul(a3, 14)
+        return bytes(s[r][c] for c in range(4) for r in range(4))
+
+
+def _aes_cbc_dec(data, key, iv):
+    aes = _AES(key)
+    out, prev = bytearray(), iv
+    for i in range(0, len(data), 16):
+        blk = data[i:i + 16]
+        dec = aes.dec(blk)
+        out += bytes(dec[j] ^ prev[j] for j in range(16))
+        prev = blk
+    n = out[-1]
+    return bytes(out[:-n])
+
+
+def _decrypt_baidu(url):
+    """https://baidu.con/<16位key><base64密文> → AES-CBC(key,key) 明文直链"""
+    if not url or not url.startswith(DEC_PREFIX):
         return ""
-
-
-def _json(url):
-    txt = _http(url)
-    if not txt:
-        return {}
+    body = url[len(DEC_PREFIX):]
+    if len(body) <= 16:
+        return ""
+    key = body[:16].encode()
+    ct = body[16:]
     try:
-        return json.loads(txt)
+        raw = base64.b64decode(ct + "=" * (-len(ct) % 4))
     except Exception:
-        return {}
+        return ""
+    if not raw or len(raw) % 16:
+        return ""
+    try:
+        text = _aes_cbc_dec(raw, key, key).decode("utf-8", "ignore")
+    except Exception:
+        return ""
+    return text if text.startswith("http") else ""
 
 
-def _vod_from(it):
-    """JSON 条目 -> TVBox 条目 (趣谷 _vod_from 思路)"""
-    return {
-        "vod_id": str(it.get("vod_id") or ""),
-        "vod_name": it.get("vod_name") or "",
-        "vod_pic": it.get("vod_pic") or "",
-        "vod_remarks": it.get("vod_remarks") or "",
-        "vod_year": str(it.get("vod_year") or ""),
-        "vod_area": it.get("vod_area") or "",
-        "type_name": it.get("type_name") or "",
-    }
+# ---------------------------------------------------------------- HTTP
+def _http(url, timeout=20, headers=None):
+    h = {"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"}
+    if headers:
+        h.update(headers)
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(url, headers=h)
+            r = urllib.request.urlopen(req, timeout=timeout)
+            data = r.read()
+            return data.decode("utf-8", "ignore")
+        except Exception:
+            time.sleep(0.3)
+    return ""
 
 
-def _parse_list(data, seen=None):
-    vods = []
-    seen = seen if seen is not None else set()
-    for it in (data or {}).get("list") or []:
-        v = _vod_from(it)
-        if not v["vod_id"] or v["vod_id"] in seen:
+def _abs(u):
+    if not u:
+        return ""
+    if u.startswith("//"):
+        return "https:" + u
+    if u.startswith("/"):
+        return HOST + u
+    return u
+
+
+def _clean(s):
+    s = re.sub(r"<[^>]+>", "", str(s or ""))
+    return s.replace("&nbsp;", " ").replace("&amp;", "&").strip()
+
+
+def _unescape(s):
+    return str(s or "").replace("\\/", "/")
+
+
+# ---------------------------------------------------------------- 解析工具
+_CARD_RE = re.compile(
+    r'<div class="vod-item">\s*<a href="(/voddetail/\d+\.html)"[^>]*title="([^"]*)"[^>]*>.*?'
+    r'<img[^>]*src="([^"]*)"[^>]*>.*?(?:<span class="remarks">([^<]*)</span>)?.*?'
+    r'<h4 class="title">([^<]*)</h4>.*?<p class="subtitle">([^<]*)</p>',
+    re.S)
+
+
+def _parse_cards(html):
+    out = []
+    for m in _CARD_RE.finditer(html):
+        href, title_attr, pic, remarks, title, subtitle = m.groups()
+        vid = re.search(r"(\d+)", href)
+        if not vid:
             continue
-        seen.add(v["vod_id"])
-        vods.append(v)
-    return vods
+        name = _clean(title or title_attr)
+        if not name:
+            continue
+        rm = _clean(remarks)
+        sub = _clean(subtitle)
+        if rm:
+            vrem = rm
+        elif sub:
+            vrem = sub
+        else:
+            vrem = ""
+        out.append({
+            "vod_id": vid.group(1),
+            "vod_name": name,
+            "vod_pic": _abs(_clean(pic)),
+            "vod_remarks": vrem,
+            "subtitle": sub,
+        })
+    return out
 
 
-def _is_direct(url):
-    return bool(re.search(r"\.(m3u8|mp4|flv|mkv|ts)(\?|$)", url or "", re.I))
+def _parse_player_url(html):
+    """从播放页提取 player_aaaa={...} 里的 url / from（站点直链常为 m3u8）。"""
+    m = re.search(r"player_aaaa\s*=\s*(\{.*?\})\s*</script>", html, re.S)
+    if not m:
+        m = re.search(r"player_aaaa\s*=\s*(\{.*?\})", html, re.S)
+    if not m:
+        return "", ""
+    try:
+        j = json.loads(m.group(1))
+    except Exception:
+        return "", ""
+    return str(j.get("url") or "").strip(), str(j.get("from") or "").strip()
+
+
+def _site_parse_url(play_url):
+    """用网站自己的解析：请求 /lxart/entry.php 拿到带签名的 jx.lxyy.club 解析地址。
+    play_url 形如 /vodplay/{id}-{sid}-{nid}.html 或完整 URL。返回签名解析地址，失败返回 ""。
+    """
+    m = re.search(r"/vodplay/(\d+)-(\d+)-(\d+)\.html", play_url)
+    if not m:
+        return ""
+    vid, sid, nid = m.groups()
+    entry = "%s/lxart/entry.php?id=%s&sid=%s&nid=%s" % (HOST, vid, sid, nid)
+    html = _http(entry, timeout=20, headers={"Referer": play_url if play_url.startswith("http") else HOST + "/" + play_url.lstrip("/")})
+    if not html:
+        return ""
+    mb = re.search(r'<script id="lx-binding-data"[^>]*>(.*?)</script>', html, re.S)
+    if not mb:
+        return ""
+    try:
+        data = json.loads(mb.group(1))
+    except Exception:
+        return ""
+    target = str(data.get("target") or "").strip()
+    # 确认是本站解析域名，避免异常数据
+    if SITE_PARSE in target and target.startswith("http"):
+        return target.replace("\\u0026", "&").replace("\\/", "/")
+    return ""
+
+
+def site_parse_real(official_url):
+    """用网站自己的解析后端把官方平台链接解析成真实可播直链。
+    official_url: 官方平台页面链接（youku/qq/bili...）
+    返回: (真实直链, 是否需要客户端解析)；成功返回 (url, False)。
+    """
+    official_url = str(official_url or "").strip()
+    if not official_url.startswith("http"):
+        return "", True
+    try:
+        api = SITE_PARSE_API + urllib.parse.quote(official_url, safe="")
+        txt = _http(api, timeout=25, headers={"Referer": HOST + "/", "Accept": "application/json"})
+        j = json.loads(txt)
+    except Exception:
+        return "", True
+    if not isinstance(j, dict) or int(j.get("code") or 0) != 200:
+        return "", True
+    enc = str(j.get("url") or "").strip()
+    # 直链（有些线路直接返回 m3u8）
+    if enc.startswith("http") and not enc.startswith(DEC_PREFIX):
+        return enc, False
+    # baidu.con 加密串 → AES 解密
+    real = _decrypt_baidu(enc)
+    if real:
+        return real, False
+    return "", True
 
 
 class Spider(BaseSpider):
-
     def getName(self):
-        return "暴风资源"
+        return "片库4K"
 
-    def init(self, extend=""):
-        self.headers = {"User-Agent": UA, "Referer": HOST + "/"}
+    def getDependence(self):
+        return []
 
-    def destroy(self):
+    def setExtendInfo(self, extend):
         pass
 
-    def isVideoFormat(self, url):
-        return _is_direct(url)
+    def init(self, extend=""):
+        self.host = HOST
 
-    def manualVideoCheck(self):
-        return False
-
-    # ---------- 首页 ----------
+    # ---------------------------------------------------------------- 首页
     def homeContent(self, filter):
-        result = {"class": [dict(c) for c in CLASSES]}
-        if filter:
-            result["filters"] = {k: [dict(d) for d in v] for k, v in FILTERS.items() if v}
-        return result
+        classes = [{"type_id": tid, "type_name": name} for tid, name in CATEGORIES]
+        return {"class": classes, "filters": {}}
 
     def homeVideoContent(self):
-        # 首页推荐: 取最新一页列表
-        data = _json(API + "?ac=list")
-        return {"list": _parse_list(data)[:30]}
+        html = _http(HOST + "/")
+        lst = _parse_cards(html)
+        return {"list": [{k: v for k, v in x.items() if k != "subtitle"} for x in lst]}
 
-    # ---------- 分类 ----------
+    # ---------------------------------------------------------------- 分类
     def categoryContent(self, tid, pg, filter, extend):
-        pg = int(pg or 1)
-        result = {"list": [], "page": pg, "pagecount": 1, "limit": 20, "total": 0}
         try:
-            ex = extend if isinstance(extend, dict) else {}
-            try:
-                ex = json.loads(ex) if isinstance(ex, str) else ex
-            except Exception:
-                ex = {}
-            year = ex.get("year") or ""
-            # CMS API: ac=videolist / t=子分类id / year
-            url = "%s?ac=videolist&t=%s&pg=%d" % (API, tid, pg)
-            if year:
-                url += "&year=" + urllib.parse.quote(year)
-            data = _json(url)
-            result["list"] = _parse_list(data)
-            result["pagecount"] = int(data.get("pagecount") or pg)
-            result["total"] = int(data.get("total") or len(result["list"]))
-            return result
-        except Exception as e:
-            _log("categoryContent异常", repr(e)[:80])
-            return result
-
-    # ---------- 详情 ----------
-    def detailContent(self, ids):
-        result = {"list": []}
-        try:
-            vid = ids[0] if isinstance(ids, list) else ids
-            data = _json("%s?ac=detail&ids=%s" % (API, vid))
-            items = data.get("list") or []
-            if not items:
-                return result
-            it = items[0]
-            # play_from 可能多线路 ( $$$ 分隔), play_url 与之对应
-            play_from = (it.get("vod_play_from") or "").split("$$$")
-            play_url = (it.get("vod_play_url") or "").split("$$$")
-            sources, urls = [], []
-            for name, eps in zip(play_from, play_url):
-                eps = [e for e in eps.split("#") if "$" in e]
-                if not eps:
-                    continue
-                sources.append(name or "默认")
-                urls.append("#".join(eps))
-            if not sources:
-                sources, urls = ["默认"], ["播放$%s" % vid]
-            result["list"].append({
-                "vod_id": str(it.get("vod_id") or vid),
-                "vod_name": it.get("vod_name") or "",
-                "vod_pic": it.get("vod_pic") or "",
-                "type_name": it.get("type_name") or "",
-                "vod_year": str(it.get("vod_year") or ""),
-                "vod_area": it.get("vod_area") or "",
-                "vod_actor": it.get("vod_actor") or "",
-                "vod_director": it.get("vod_director") or "",
-                "vod_content": it.get("vod_content") or "",
-                "vod_remarks": it.get("vod_remarks") or "",
-                "vod_play_from": "$$$".join(sources),
-                "vod_play_url": "$$$".join(urls),
-            })
-            return result
-        except Exception as e:
-            _log("detailContent异常", repr(e)[:80])
-            return result
-
-    # ---------- 播放 ----------
-    def playerContent(self, flag, id, vipFlags=None):
-        header = {"User-Agent": UA, "Referer": HOST + "/"}
-        try:
-            play_url = id if id.startswith("http") else urllib.parse.urljoin(HOST + "/", id)
-            if _is_direct(play_url):
-                # 直链直接返回 parse=0 (30剧集网思路)
-                return {"parse": 0, "url": play_url, "header": header}
-            return {"parse": 1, "url": play_url, "header": header}
+            page = max(1, int(str(pg).strip() or 1))
         except Exception:
-            return {"parse": 1, "url": id, "header": header}
+            page = 1
+        url = "%s/vodtype/%s-%d.html" % (HOST, tid, page)
+        html = _http(url)
+        lst = _parse_cards(html)
+        # 尾页
+        pagecount = page
+        m = re.search(r'href="/vodtype/[^"]*?(\d+)\.html"[^>]*title="尾页"', html)
+        if m:
+            pagecount = int(m.group(1))
+        elif len(lst) < 6 and page > 1:
+            pagecount = page
+        else:
+            pagecount = max(page + 1, page)
+        return {
+            "page": page,
+            "pagecount": pagecount,
+            "limit": len(lst) or 18,
+            "total": pagecount * len(lst) if lst else 0,
+            "list": [{k: v for k, v in x.items() if k != "subtitle"} for x in lst],
+        }
 
-    # ---------- 搜索 ----------
+    # ---------------------------------------------------------------- 详情
+    def detailContent(self, ids):
+        vid = str(ids[0] or "").strip()
+        if not vid:
+            return {"list": []}
+        html = _http("%s/voddetail/%s.html" % (HOST, vid))
+        if not html:
+            return {"list": []}
+
+        # 标题 / 备注
+        name, remarks = "", ""
+        m = re.search(r'<h1 class="detail-title">(.*?)</h1>', html, re.S)
+        if m:
+            raw = m.group(1)
+            rm = re.search(r'<span class="detail-remarks">(.*?)</span>', raw, re.S)
+            if rm:
+                remarks = _clean(rm.group(1))
+            name = _clean(re.sub(r"<span.*?</span>", "", raw, flags=re.S))
+
+        # 图片
+        pic = ""
+        m = re.search(r'<img[^>]*src="([^"]*)"[^>]*alt="[^"]*"', html)
+        if m:
+            pic = _abs(_clean(m.group(1)))
+
+        # 元信息：分类/地区/年份/导演/主演
+        def meta(label):
+            mm = re.search(label + r"：\s*<a?[^>]*>?\s*([^<\n]+)", html)
+            if not mm:
+                mm = re.search(label + r"[^：:]*[:：]\s*([^<\n]+)", html)
+            return _clean(mm.group(1)) if mm else ""
+
+        type_name = meta("分类")
+        area = meta("地区")
+        year = meta("年份")
+        director = meta("导演")
+        actor = meta("主演")
+
+        # 简介
+        content = ""
+        m = re.search(r'<div class="detail-desc">.*?</h3>\s*(.*?)</div>', html, re.S)
+        if m:
+            content = _clean(m.group(1))
+
+        # 线路 + 剧集
+        # <span class="source-tab-item" data-target="playlist-{sid}">{名称}</span>
+        tabs = re.findall(
+            r'<span class="source-tab-item"[^>]*data-target="playlist-(\d+)"[^>]*>(.*?)</span>',
+            html, re.S)
+        froms = []
+        urls = []
+        for sid, tname in tabs:
+            tname = _clean(tname) or ("线路" + sid)
+            # <div class="source-pane" id="playlist-{sid}"> ... <a href="/vodplay/{id}-{sid}-{nid}.html" title="..">
+            pm = re.search(r'<div class="source-pane" id="playlist-%s">(.*?)</div>\s*</div>' % sid,
+                           html, re.S)
+            block = pm.group(1) if pm else ""
+            eps = re.findall(
+                r'<a href="(/vodplay/\d+-%s-\d+\.html)"[^>]*title="([^"]*)"' % sid,
+                block)
+            if not eps:
+                eps = re.findall(
+                    r'<a href="(/vodplay/\d+-%s-\d+\.html)"[^>]*>([^<]*)</a>' % sid,
+                    block)
+            if not eps:
+                continue
+            items = []
+            for href, title in eps:
+                label = _clean(title) or "正片"
+                items.append("%s$%s" % (label, _abs(href)))
+            froms.append(tname)
+            urls.append("#".join(items))
+
+        # 兼容：无 source-pane 时，取页面首个播放链接
+        if not froms:
+            m = re.search(r'href="(/vodplay/\d+-\d+-\d+\.html)"[^>]*class="btn-play"', html)
+            if m:
+                froms = ["默认"]
+                urls = ["正片$" + _abs(m.group(1))]
+
+        vod = {
+            "vod_id": vid,
+            "vod_name": name,
+            "vod_pic": pic,
+            "type_name": type_name,
+            "vod_year": year,
+            "vod_area": area,
+            "vod_lang": "",
+            "vod_remarks": remarks,
+            "vod_actor": actor,
+            "vod_director": director,
+            "vod_content": content,
+            "vod_play_from": "$$$".join(froms),
+            "vod_play_url": "$$$".join(urls),
+        }
+        return {"list": [vod]}
+
+    # ---------------------------------------------------------------- 搜索
     def searchContent(self, key, quick, pg="1"):
-        result = {"list": [], "page": int(pg or 1)}
         try:
-            if not key:
-                return result
-            data = _json("%s?ac=videolist&wd=%s&pg=%s" % (
-                API, urllib.parse.quote(key), pg))
-            result["list"] = _parse_list(data)
-            return result
-        except Exception as e:
-            _log("searchContent异常", repr(e)[:80])
-            return result
+            page = max(1, int(str(pg).strip() or 1))
+        except Exception:
+            page = 1
+        url = "%s/vodsearch/-------------.html?wd=%s" % (HOST, urllib.parse.quote(str(key or "")))
+        html = _http(url)
+        lst = _parse_cards(html)
+        return {
+            "list": [{k: v for k, v in x.items() if k != "subtitle"} for x in lst],
+            "page": page,
+        }
 
+    # ---------------------------------------------------------------- 播放
+    def playerContent(self, flag, id, vipFlags):
+        play_url = str(id or "").strip()
+        if not play_url.startswith("http"):
+            play_url = _abs(play_url)
+        header = '{"User-Agent":"%s"}' % UA
 
-# 本地自检
-if __name__ == "__main__":
-    s = Spider()
-    s.init()
-    print("== 首页分类:", [c["type_name"] for c in s.homeContent(False)["class"]])
-    print("== 首页推荐:", len(s.homeVideoContent()["list"]), "条")
-    cat = s.categoryContent("21", "1", False, {})
-    print("== 分类(动作片):", len(cat["list"]), "条, pagecount =", cat["pagecount"])
-    if cat["list"]:
-        vid = cat["list"][0]["vod_id"]
-        det = s.detailContent([vid])["list"][0]
-        print("== 详情:", det["vod_name"], "| 线路:", det["vod_play_from"])
-        first_ep = det["vod_play_url"].split("#")[0]
-        play_id = first_ep.split("$")[1]
-        print("== 播放:", s.playerContent(det["vod_play_from"], play_id))
-    print("== 搜索:", len(s.searchContent("三体", False)["list"]), "条")
+        # 已经是媒体直链
+        if re.search(r"\.(m3u8|mp4|m3u|flv|mkv|ts|mov|webm)(?:[?#]|$)", play_url, re.I):
+            return {"parse": 0, "playUrl": "", "url": play_url, "header": header}
+
+        official = play_url
+        # 站内播放页 → 抓 player_aaaa.url（本站点直链 m3u8，或官方平台链接）
+        if "/vodplay/" in play_url:
+            html = _http(play_url, timeout=20, headers={"Referer": HOST + "/"})
+            official, _from = _parse_player_url(html)
+            if not official:
+                # 播放页拿不到地址，兜底给网站 LX 解析签名地址
+                target = _site_parse_url(play_url)
+                if target:
+                    return {"parse": 0, "playUrl": "", "url": target, "header": header}
+                return {"parse": 0, "playUrl": "", "url": "",
+                        "header": "", "msg": "未能获取播放地址，请切换线路"}
+            # 站点自带直链（m3u8/mpd/mp4）→ 直接用
+            if re.search(r"\.(m3u8|mp4|m3u|flv|mkv|ts|mov|webm|mpd)(?:[?#]|$)", official, re.I):
+                return {"parse": 0, "playUrl": "", "url": official, "header": header}
+
+        # 官方平台链接 → 用网站自己的解析后端（4kzj.lyyytv.cn）解出真实直链
+        if official.startswith("http"):
+            real, need_client = site_parse_real(official)
+            if real:
+                return {"parse": 0, "playUrl": "", "url": real, "header": header}
+            # 解析失败：交给客户端解析器兜底
+            return {"parse": 1, "playUrl": "", "url": official, "header": ""}
+
+        return {"parse": 0, "playUrl": "", "url": play_url, "header": header}
