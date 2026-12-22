@@ -11621,6 +11621,67 @@ class Spider(_BaseSpider):
         return res
 
     # ---------------- 详情 ----------------
+    # ---- 集号对齐（换源不串集）------------------------------------------
+    # 播放码里的 ep 是「集号\x1e集名」：集号是数字才好比，集名各源叫法不同
+    # （影探「第01集」、小山「01」、橘子「05-4K」）。只比集名会永远不相等，
+    # 换源就退化成「按线路顺序取第一条」= 第 1 集，也就是用户看到的「点 5 播 1」。
+    _EP_CN = {'零': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
+              '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+
+    @classmethod
+    def _ep_cn(cls, s):
+        s = str(s or '').strip()
+        if not s or any(c not in cls._EP_CN for c in s):
+            return None
+        if s == '十':
+            return 10
+        if '十' in s:
+            a, _sep, b = s.partition('十')
+            return (cls._EP_CN.get(a, 1) if a else 1) * 10 + (cls._EP_CN.get(b, 0) if b else 0)
+        return cls._EP_CN.get(s)
+
+    @classmethod
+    def _ep_no(cls, value):
+        """从集名/载荷里取集号；取不到返回 None（电影「正片」这类）。"""
+        import re as _re
+        s = str(value or '')
+        if '\x1e' in s:
+            s = s.split('\x1e')[0] if s.split('\x1e')[0].strip().isdigit() else s.split('\x1e')[-1]
+        s = s.strip()
+        if not s:
+            return None
+        for pat in (r'第\s*(\d{1,4})\s*[集话回期]',
+                    r'(?i)\bs\d{1,2}\s*e(\d{1,4})\b',
+                    r'(?i)\bep?\.?\s*(\d{1,4})\b',
+                    r'(?i)^\s*e(\d{1,4})\s*$',
+                    r'^\s*0*(\d{1,3})(?=\D|$)',
+                    r'^\s*0*(\d{1,4})\s*$'):
+            m = _re.search(pat, s)
+            if m:
+                try:
+                    return int(m.group(1))
+                except Exception:
+                    return None
+        m = _re.search(r'第\s*([一二三四五六七八九十]{1,3})\s*[集话回期]', s)
+        if m:
+            return cls._ep_cn(m.group(1))
+        return None
+
+    @classmethod
+    def _ep_part(cls, value):
+        s = str(value or '')
+        for tag in ('上', '中', '下'):
+            if tag in s:
+                return tag
+        return ''
+
+    @classmethod
+    def _ep_norm(cls, name):
+        import re as _re
+        s = str(name or '').strip().lower()
+        s = _re.sub(r'[\s\-_·.（）()\[\]]+', '', s)
+        return s
+
     def _digest(self, tag, vod, cid=''):
         """把某个源 detailContent 返回的线路拆开并按本文件格式重新编码。"""
         froms = str(vod.get('vod_play_from') or '').split('$$$')
@@ -11643,10 +11704,13 @@ class Spider(_BaseSpider):
                 idx += 1
                 # 播放码里存「集序号\x1e集名」：换源时靠它对齐同一集
                 # （影探叫「第01集」、小山叫「01」，光比名字对不上）
-                eps.append((nm.strip() or '正片',
+                _name = nm.strip() or '正片'
+                # 写「真集号」而不是行内序号：线路缺集时序号会错位，换源就串集
+                _no = self._ep_no(_name)
+                eps.append((_name,
                             self._enc_play(tag, f, pid, cid,
                                            '%d\x1e%s'
-                                           % (idx, nm.strip() or '正片'))))
+                                           % (_no if _no is not None else idx, _name))))
             if eps:
                 out.append((self._line_name(tag, f), eps))
         return out
@@ -12217,6 +12281,11 @@ class Spider(_BaseSpider):
             return None
         froms = str(vod.get('vod_play_from') or '').split('$$$')
         urls = str(vod.get('vod_play_url') or '').split('$$$')
+        # 目标集：ep 载荷第一段是真集号（旧缓存是行内序号，所以再用集名解一次）
+        tgt = self._ep_no(ep)
+        tgt_name = str(ep or '').split('\x1e')[-1]
+        tgt_norm = self._ep_norm(tgt_name) or self._ep_norm(ep)
+        FILMISH = ('正片', 'hd', '高清', '全集', '完整版', 'movie', 'tc', 'bd')
         cands = []
         for i, seg in enumerate(urls):
             flag = froms[i] if i < len(froms) else ''
@@ -12224,12 +12293,31 @@ class Spider(_BaseSpider):
                 nm, sep, pid = part.partition('$')
                 if not sep or not pid or pid == cur_id:
                     continue
-                atag = self._dec_play(pid)[0]
-                # 先按「同一集」排，再按「换一个源」排：整源挂掉时，
-                # 同源其它线路基本都是同一个 403，先试别家才有意义。
-                cands.append(((0 if (ep and nm == ep) else 1,
-                               0 if atag != tag else 1), flag, pid))
+                atag, _aflag, _apid, _c, aep = self._dec_play(pid)
+                cn = self._ep_no(aep)
+                if cn is None:
+                    cn = self._ep_no(nm)
+                cn_norm = self._ep_norm(aep) or self._ep_norm(nm)
+                if tgt is not None and cn is not None:
+                    hit = (cn == tgt)
+                elif tgt_norm and cn_norm:
+                    hit = (cn_norm == tgt_norm)
+                else:
+                    hit = bool(tgt_norm and (tgt_norm in FILMISH)
+                               and (cn_norm in FILMISH))
+                # 综艺/长片分上下：集号相同也要分段相同，否则「下」会播成「上」
+                if hit:
+                    tp = self._ep_part(tgt_name) or self._ep_part(ep)
+                    cp = self._ep_part(aep) or self._ep_part(nm)
+                    if (tp or cp) and tp != cp:
+                        hit = False
+                # 只认同一集：宁可这条线失败，也绝不把第 5 集换成第 1 集
+                if not hit:
+                    continue
+                cands.append(((0 if atag != tag else 1), flag, pid))
         if not cands:
+            _note('play-alt-nomatch', tag,
+                  '第%s集在其它线路里没有同集候选' % (tgt if tgt is not None else tgt_name))
             return None
         cands.sort(key=lambda x: x[0])
         deadline = time.time() + self.PLAY_ALT_BUDGET
