@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN2026年12月22日
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -10843,12 +10843,20 @@ class Spider(_BaseSpider):
     # 各源的分类 id 完全不一样（电影=1/c_movie/22016…），用户想「点电影就看所有
     # 源的电影」。这里给每个源建一张 通用类 -> 本源 type_id 的映射，首页顶部挂
     # 通用类，点进去并发打所有支持该类的源，再按片名+年份去重合并。
-    UCATS = (('movie', '电影', {}),
-             ('tv', '电视剧', {}),
-             ('variety', '综艺', {}),
-             ('anime', '动漫', {}),
-             ('short', '短剧', {}),
-             ('doc', '纪录片', {}))
+    # ==== 通用栏目配置（tvtool 生成，请用「栏目」页改，勿手改）BEGIN ====
+    UF_VER = 2
+    UF_CAP = 3
+    UF_PROBE_BUDGET = 4.5
+    UCATS = (
+        ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场')),
+        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧')),
+        ('variety', '综艺', ('综艺', '真人秀', '国综')),
+        ('doc', '纪录片', ('纪录', '记录')),
+        ('u1', '经典', ('经典', '明星专辑', '邵氏武侠')),
+        ('short', '短剧', ('短剧', '竖屏', '微短')),
+        ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
+    )
+    # ==== 通用栏目配置 END ====
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
     UKEYS = (('类型', 'genre'), ('地区', 'area'), ('年份', 'year'), ('排序', 'sort'))
     UMAP = {'yt': {'genre': 'class', 'area': 'area', 'year': 'year', 'sort': 'by'},
@@ -12739,3 +12747,215 @@ def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
 Spider.homeContent = _tpl_home
 
 Spider.categoryContent = _tpl_cat
+
+# ==== 通用栏目运行时补丁（tvtool 生成，勿手改）BEGIN ====
+
+def _uf_is_new(sp):
+    # 新配置：UCATS 第三项是词表 tuple；老配置是 {源: 编号} 的 dict
+    try:
+        u = getattr(sp, 'UCATS', ()) or ()
+        return bool(u) and isinstance(u[0][2], (tuple, list, str))
+    except Exception:
+        return False
+
+
+def _uf_pick(name, words, title=''):
+    # 与 ufcfg.pick 同一套规则：同名 4 > 等值 3 > 前缀 2 > 包含 1，同强度比词长
+    n = str(name or '').strip().lower()
+    n = n.replace('（', '(').replace('）', ')')
+    n = re.sub(r'\s+', '', n)
+    if not n:
+        return None
+    t = str(title or '').strip().lower()
+    if t and n == t:
+        return (4, len(t))
+    best = None
+    for w in words:
+        w2 = str(w or '').strip().lower()
+        if not w2:
+            continue
+        if n == w2:
+            cand = (3, len(w2))
+        elif n.startswith(w2):
+            cand = (2, len(w2))
+        elif w2 in n:
+            cand = (1, len(w2))
+        else:
+            continue
+        if best is None or cand > best:
+            best = cand
+    return best
+
+
+def _uf_catalog_new(self, force=False):
+    """按词表逐源定位栏目编号（编号不落配置，每 900 秒重算一次）。"""
+    cat = self._uf
+    now = time.time()
+    if cat.get('at') and now - cat['at'] < self.UF_TTL:
+        return cat
+    if cat.get('building') and now - cat.get('b_at', 0) > 15.0:
+        cat['building'] = False
+    if cat.get('building') and not force:
+        return cat
+    if not self._uf_lock.acquire(False):
+        return cat
+    try:
+        if cat.get('building') and not force:
+            return cat
+        cat['building'] = True
+    finally:
+        self._uf_lock.release()
+    cap = max(1, int(getattr(self, 'UF_CAP', 3) or 3))
+    budget = float(getattr(self, 'UF_PROBE_BUDGET', 4.5) or 4.5)
+    box = {}
+
+    def work(tag, box):
+        ob = self._src(tag)
+        if ob is None:
+            return
+        try:
+            box[tag] = ob.homeContent(True) or {}
+        except Exception as _e:
+            _note('uf-src', tag, _e)
+
+    cat['building'] = True
+    cat['b_at'] = now
+    try:
+        box = self._fan_tags(list(self.ORDER), work, budget)
+    except Exception as _e:
+        cat['building'] = False
+        _note('uf-catalog', '', _e)
+        return cat
+    tidmap = dict((k, {}) for k, _n, _w in self.UCATS)
+    for tag in self.ORDER:
+        data = box.get(tag)
+        if not isinstance(data, dict):
+            continue
+        rows = []
+        seq = 0
+        for c in as_list(data.get('class')):
+            if not isinstance(c, dict):
+                continue
+            cid = text(c.get('type_id'))
+            cname = text(c.get('type_name'))
+            if not cid or not cname:
+                continue
+            seq += 1
+            best = None
+            for key, _n, words in self.UCATS:
+                one = _uf_pick(cname, words, _n)
+                if one and (best is None or one > best[1]):
+                    best = (key, one)
+            if best:
+                rows.append((best[0], best[1][0], best[1][1], seq, cid))
+        for key, _n, _w in self.UCATS:
+            mine = [r for r in rows if r[0] == key]
+            if not mine:
+                continue
+            mine.sort(key=lambda r: (-r[1], -r[2], r[3]))
+            tidmap[key][tag] = '|'.join(r[4] for r in mine[:cap])
+    # 筛选表只取每个源的主栏目（第一段），避免两个栏目值域串味
+    opts = {}
+    for tag in self.ORDER:
+        data = box.get(tag)
+        if not isinstance(data, dict):
+            continue
+        fl = data.get('filters') or {}
+        m = self.UMAP.get(tag) or {}
+        for key, _name, _mp in self.UCATS:
+            tid = tidmap[key].get(tag)
+            if not tid:
+                continue
+            main = str(tid).split('|')[0]
+            items = fl.get(main)
+            if items is None:
+                items = fl.get(str(main)) or []
+            for it in (items or []):
+                if not isinstance(it, dict):
+                    continue
+                k = str(it.get('key') or '')
+                for cn, un in self.UKEYS:
+                    sk = m.get(un)
+                    if not sk or k != sk:
+                        continue
+                    bucket = opts.setdefault(key, {}).setdefault(un, {})
+                    for o in (it.get('value') or []):
+                        if not isinstance(o, dict):
+                            continue
+                        lab = str(o.get('n') or '').strip()
+                        if not lab:
+                            continue
+                        bucket.setdefault(lab, {})[tag] = o.get('v')
+    live = dict((k, dict(v)) for k, v in tidmap.items() if v)
+    if opts or live:
+        self._uf = {'at': now, 'opts': opts, 'tid': live,
+                    'building': False, 'b_at': 0}
+    else:
+        self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {},
+                    'building': False, 'b_at': 0}
+    _note('uf-catalog', 'new',
+          '%d 类 / %d 源有事 / cap=%d' % (len(live), len(live and list(live.values())[0] or ()), cap))
+    return self._uf
+
+
+def _uf_multitid(fn):
+    """一个源在一个通用类下有多个栏目（'47|3|1'）：串行取，合并列表。"""
+
+    def call(tid, *a, **kw):
+        segs = [x for x in str(tid or '').split('|') if x.strip()]
+        if len(segs) > 1:
+            # 带了筛选条件就只问主栏目：筛选值是按主栏目的值域翻出来的，
+            # 拿去问别的栏目要么空要么串味，宁可窄一点。
+            ext = a[2] if len(a) >= 3 else kw.get('extend')
+            if ext:
+                segs = segs[:1]
+        if len(segs) <= 1 or len(segs) > 8:
+            one = segs[0] if segs and len(segs) == 1 and segs[0] != str(tid) else tid
+            return fn(one, *a, **kw)
+        first = None
+        items = []
+        for one in segs:
+            got = fn(one, *a, **kw) or {}
+            if first is None:
+                first = got
+            items.extend(got.get('list') or [])
+        out = dict(first or {})
+        out['list'] = items
+        return out
+
+    return call
+
+
+_uf_ORIG_CATALOG = Spider._uf_catalog
+_uf_ORIG_ENSURE = Spider._uf_ensure
+_uf_ORIG_SRC2 = Spider._src
+
+
+def _uf_catalog_dispatch(self, force=False):
+    if _uf_is_new(self):
+        return _uf_catalog_new(self, force)
+    return _uf_ORIG_CATALOG(self, force)
+
+
+def _uf_ensure_dispatch(self, ucat, mapping):
+    # 新配置每次全量重扫，不需要“补识别”
+    if _uf_is_new(self):
+        return mapping
+    return _uf_ORIG_ENSURE(self, ucat, mapping)
+
+
+def _uf_src_dispatch(self, tag):
+    ob = _uf_ORIG_SRC2(self, tag)
+    if ob is not None and not getattr(ob, '_uf_multi', False):
+        try:
+            ob.categoryContent = _uf_multitid(ob.categoryContent)
+            ob._uf_multi = True
+        except Exception as _e:
+            _note('swallow', 'Spider._uf_multi', _e)
+    return ob
+
+
+Spider._uf_catalog = _uf_catalog_dispatch
+Spider._uf_ensure = _uf_ensure_dispatch
+Spider._src = _uf_src_dispatch
+# ==== 通用栏目运行时补丁 END ====
