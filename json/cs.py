@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN2026年12月22日
+# >>> tvtool 说明 BEGIN 2026-12-22 17:27:20
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -10852,9 +10852,9 @@ class Spider(_BaseSpider):
         ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
         ('doc', '纪录片', ('纪录', '记录')),
-        ('u1', '经典', ('经典', '明星专辑', '邵氏武侠')),
-        ('short', '短剧', ('短剧', '竖屏', '微短')),
+        ('u1', '经典', ('经典', '邵氏武侠', '明星专辑')),
         ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
+        ('short', '短剧', ('短剧', '竖屏', '微短')),
     )
     # ==== 通用栏目配置 END ====
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
@@ -12954,6 +12954,30 @@ def _uf_src_dispatch(self, tag):
             _note('swallow', 'Spider._uf_multi', _e)
     return ob
 
+
+try:
+    _uf_ORIG_WIRE = _tpl_wire
+except NameError:
+    _uf_ORIG_WIRE = None
+
+
+def _uf_wire_guard(sp, data):
+    # 老产物里的 _tpl_wire 头一行是 dict(词表) —— 词表是 tuple 时抛 ValueError，
+    # 被 _tpl_home 的 try 吞掉，表现为「首页源栏目全丢 + 通用栏目没有筛选」
+    # （因为 sp.UMAP 还没赋值就断了）。这里临时把词表换成空 dict 让它正常跑完
+    # （它只负责补 UMAP、回写映射），跑完再把词表还原，不用改产物里的 _tpl_wire。
+    if _uf_ORIG_WIRE is None or not _uf_is_new(sp):
+        return _uf_ORIG_WIRE(sp, data) if _uf_ORIG_WIRE else None
+    keep = sp.UCATS
+    try:
+        sp.UCATS = tuple((k, n, {}) for k, n, _w in keep)
+        return _uf_ORIG_WIRE(sp, data)
+    finally:
+        sp.UCATS = keep
+
+
+if _uf_ORIG_WIRE is not None:
+    _tpl_wire = _uf_wire_guard
 
 Spider._uf_catalog = _uf_catalog_dispatch
 Spider._uf_ensure = _uf_ensure_dispatch
