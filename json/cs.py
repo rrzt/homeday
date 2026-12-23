@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN  2026年12月23日18:16:47
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -16078,13 +16078,13 @@ class Spider(_BaseSpider):
     UF_CAP = 3
     UF_PROBE_BUDGET = 4.5
     UCATS = (
-        ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院', '蓝光原盘')),
+        ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院')),
         ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
-        ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
-        ('short', '短剧', ('短剧', '竖屏', '微短')),
         ('doc', '纪录片', ('纪录', '记录')),
-        ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '国产老片', 'TOP250')),
+        ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '恐怖片', '国产老片', '冷门佳片', 'TOP250', '蓝光原盘')),
+        ('short', '短剧', ('短剧', '竖屏', '微短')),
+        ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
     )
     # ==== 通用栏目配置 END ====
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
@@ -17216,7 +17216,8 @@ class Spider(_BaseSpider):
             yt and any(k in nm for k in ('爱奇艺', '优酷', '腾讯')))
         real4k = nm in cls.REAL4K or (
             yt and any(k in nm for k in ('移动云', '联通云', '天翼云', '腾讯')))
-        return (0 if (real4k and not bad) else 1,
+        return (cls._kw_rank(nm),
+                0 if (real4k and not bad) else 1,
                 cls._line_rank(nm),
                 1 if bad else 0,
                 0 if '4k' in nm.lower() else 1)
@@ -17230,11 +17231,42 @@ class Spider(_BaseSpider):
                 return i
         return len(cls.LINE_FIRST)
 
+    @classmethod
+    def _kw_rank(cls, name):
+        """关键词档位：越小越前；空表或未命中返回 999（等于不参与排序）。
+
+        BAD_LINES 里的线路不参与提权，免得把坏线路顶到前面。
+        """
+        kw = getattr(cls, 'KEYWORDS', ()) or ()
+        if not kw:
+            return 999
+        nm = str(name or '')
+        if nm in cls.BAD_LINES:
+            return 999
+        s = nm.lower()
+        for i, grp in enumerate(kw):
+            for w in str(grp).split('|'):
+                w = w.strip().lower()
+                if w and w in s:
+                    return i
+        return 999
+
     # --- KISH_LINE_TRIM BEGIN ---
     # 注意：这里只做「排序 / 分组」，绝不删除任何线路。
     # 早先版本用白名单 _keep_line 把非 4K 线路整批裁掉，导致详情页只剩几条
     # 4K，用户点不到自己惯用的线路。现在全量保留，只把 4K 组排到前面。
     TOP3 = ('移动云', '天翼云', '联通云')
+    # --- KISH_LINE_KW BEGIN ---
+    # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
+    # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
+    KEYWORDS = (
+            '4k|高码|高码云|jd4k|4k-2|2160|UHD',
+            '夸克|原盘|remux|bdrip|bluray|无限|盘',
+            'QQ|qq|小腾|腾讯|腾讯视频|爱奇艺|qy|小艺|qiyi',
+            '蓝光|1080p',
+            '高清|1080|超清',
+            )
+    # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
         try:
