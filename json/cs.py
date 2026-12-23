@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN 2026年12月23日12:20:19
+# >>> tvtool 说明 BEGIN
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -6742,7 +6742,7 @@ class x14_LocalStreamProxy(object):
         if self._srv is not None:
             return True
         try:
-            import x14_http.server as _hs
+            import http.server as _hs
             import socketserver as _ss
             outer = self
 
@@ -6833,7 +6833,7 @@ class x14_LocalStreamProxy(object):
         return it.get("size") or 0
 
     @staticmethod
-    def x14_parse_range(hdr, total):
+    def _parse_range(hdr, total):
         start, end = 0, (total - 1 if total else 0)
         if hdr:
             m = re.search(r"bytes=(\d*)-(\d*)", hdr)
@@ -16078,13 +16078,13 @@ class Spider(_BaseSpider):
     UF_CAP = 3
     UF_PROBE_BUDGET = 4.5
     UCATS = (
-        ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院')),
+        ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院', '蓝光原盘')),
         ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
-        ('doc', '纪录片', ('纪录', '记录')),
-        ('short', '短剧', ('短剧', '竖屏', '微短')),
-        ('u1', '经典', ('经典', '蓝光原盘', 'TOP250', '冷门佳片', '国产老片', '邵氏武侠', '明星专辑')),
         ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
+        ('short', '短剧', ('短剧', '竖屏', '微短')),
+        ('doc', '纪录片', ('纪录', '记录')),
+        ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '国产老片', 'TOP250')),
     )
     # ==== 通用栏目配置 END ====
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
