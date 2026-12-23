@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN 2026-12-23 08:29:21
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -22,8 +22,8 @@
 #
 # 【常用开关】都在 class Spider: 里，直接改等号右边
 #   名称               当前值          作用
-#   HOME_SHOW        ('kz',)      首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
-#   HOME_NUM         {'kz': 8}    逐源限制栏目数：tag 到个数的映射，不写=全部
+#   HOME_SHOW        ()           首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
+#   HOME_NUM         {}           逐源限制栏目数：tag 到个数的映射，不写=全部
 #   HOME_BUDGET      8.0          首页各源并发预算，秒；调小更快但可能漏源
 #   HOME_TTL         90           首页结果缓存，秒
 #   HOME_CLASS_MAX   12           单源首页分类上限，-1 不限
@@ -4013,9 +4013,6 @@ except Exception:
     zlib = None
 
 
-_requests = None
-
-
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
@@ -4037,9 +4034,6 @@ def log(*a):
 
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-_BASE_DIR = "."
 
 
 def _pick_shared_cache():
@@ -4175,19 +4169,10 @@ def to_query(obj):
 _Session = _requests.Session() if _requests is not None else None
 
 
-_Session = None
-
-
 _tls = _threading.local()
 
 
 _HAS_REQUESTS = _requests is not None
-
-
-_tls = None
-
-
-_HAS_REQUESTS = False
 
 
 def _get_session():
@@ -5222,9 +5207,6 @@ _7Z_MAGIC = b"7z\xbc\xaf\x27\x1c"
 
 
 _Z7_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".z7cache") if "__file__" in globals() else "/tmp/.z7cache"
-
-
-_Z7_CACHE_DIR = "/tmp"
 
 
 _Z7_MAX_CACHE = 6          # 最多保留几个解压缓存文件（超出删最旧）
@@ -6591,11 +6573,6 @@ def _jd(x):
         except Exception:
             return {}
     return {}
-
-
-class _BaseSpider(object):
-    def init(self, extend=""):
-        pass
 
 
 class Resp(object):
@@ -9048,13 +9025,6 @@ except Exception:
     uuid = None
 
 
-requests = None
-
-
-class BaseSpider(object):
-    pass
-
-
 class AzSpider(_BaseSpider):
     CONFIG = {
         "appName": "河豚",
@@ -9723,9 +9693,6 @@ except Exception:
     uuid = None
 
 
-_requests = None
-
-
 KN = b'ed5fdsgucxumegqa'          # KEY_NATIVE (jar 硬编码)
 
 
@@ -9842,10 +9809,6 @@ def fld(m, fn):
 
 def _unpad(b):
     return b[:-b[-1]] if b and 0 < b[-1] <= 16 else b
-
-
-class _BaseSpider:
-    pass
 
 
 class X13Spider(_BaseSpider):
@@ -11996,40 +11959,6 @@ except Exception:
     time = None
 
 
-BaseSpider = None
-
-
-class BaseSpider(object):
-    def __init__(self):
-        self.extend = ''
-
-    def init(self, extend=""):
-        pass
-
-    def getName(self):
-        return ""
-
-    def isVideoFormat(self, url):
-        return False
-
-    def manualVideoCheck(self):
-        return False
-
-    def destroy(self):
-        pass
-
-    def localProxy(self, param):
-        return None
-
-    def fetch(self, url, params=None, headers=None, cookies=None,
-              timeout=15, verify=False, encoding="utf-8", **kwargs):
-        resp = requests.get(url, params=params, headers=headers,
-                            cookies=cookies, timeout=timeout,
-                            verify=verify, **kwargs)
-        resp.encoding = encoding
-        return resp
-
-
 class DoSpider(_BaseSpider):
 
     # 请求签名密钥（硬编码于前端 movie-card-runtime，HMAC-SHA256，消息为 方法\n路径+查询\n时间戳\n随机数）
@@ -13176,9 +13105,6 @@ except Exception:
     urlopen = None
 
 
-requests = None
-
-
 UA = "okhttp/4.12.0"
 
 
@@ -14019,9 +13945,6 @@ except Exception:
     zlib = None
 
 
-_BaseSpider = object
-
-
 BASE = "http://103.45.132.22:19987/app/bn"
 
 
@@ -14032,12 +13955,6 @@ _BACKEND = None
 
 
 _BACKEND = "pycryptodome"
-
-
-_BACKEND = "cryptography"
-
-
-_BACKEND = "pure"
 
 
 _SBOX = None
@@ -15162,12 +15079,6 @@ except Exception:
     time = None
 
 
-_BaseSpider = object
-
-
-_BaseSpider = object
-
-
 _NOTE_MAX = 60
 
 
@@ -15764,8 +15675,8 @@ class Spider(_BaseSpider):
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
     HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
-    HOME_SHOW = ('kz',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
-    HOME_NUM = {'kz': 8}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
+    HOME_SHOW = ()      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
+    HOME_NUM = {}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -16163,16 +16074,17 @@ class Spider(_BaseSpider):
     # 源的电影」。这里给每个源建一张 通用类 -> 本源 type_id 的映射，首页顶部挂
     # 通用类，点进去并发打所有支持该类的源，再按片名+年份去重合并。
     # ==== 通用栏目配置（tvtool 生成，请用「栏目」页改，勿手改）BEGIN ====
-    UF_VER = 5
+    UF_VER = 6
     UF_CAP = 3
     UF_PROBE_BUDGET = 4.5
     UCATS = (
         ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场')),
-        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧')),
+        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
-        ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
-        ('short', '短剧', ('短剧', '竖屏', '微短')),
         ('doc', '纪录片', ('纪录', '记录')),
+        ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '国产老片')),
+        ('short', '短剧', ('短剧', '竖屏', '微短')),
+        ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
     )
     # ==== 通用栏目配置 END ====
     # 统一筛选键 -> 各源自己的筛选键（源没这个键就跳过该条件）
@@ -18280,6 +18192,30 @@ def _uf_src_dispatch(self, tag):
             _note('swallow', 'Spider._uf_multi', _e)
     return ob
 
+
+try:
+    _uf_ORIG_WIRE = _tpl_wire
+except NameError:
+    _uf_ORIG_WIRE = None
+
+
+def _uf_wire_guard(sp, data):
+    # 老产物里的 _tpl_wire 头一行是 dict(词表) —— 词表是 tuple 时抛 ValueError，
+    # 被 _tpl_home 的 try 吞掉，表现为「首页源栏目全丢 + 通用栏目没有筛选」
+    # （因为 sp.UMAP 还没赋值就断了）。这里临时把词表换成空 dict 让它正常跑完
+    # （它只负责补 UMAP、回写映射），跑完再把词表还原，不用改产物里的 _tpl_wire。
+    if _uf_ORIG_WIRE is None or not _uf_is_new(sp):
+        return _uf_ORIG_WIRE(sp, data) if _uf_ORIG_WIRE else None
+    keep = sp.UCATS
+    try:
+        sp.UCATS = tuple((k, n, {}) for k, n, _w in keep)
+        return _uf_ORIG_WIRE(sp, data)
+    finally:
+        sp.UCATS = keep
+
+
+if _uf_ORIG_WIRE is not None:
+    _tpl_wire = _uf_wire_guard
 
 Spider._uf_catalog = _uf_catalog_dispatch
 Spider._uf_ensure = _uf_ensure_dispatch
