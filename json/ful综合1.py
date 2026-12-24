@@ -7042,7 +7042,7 @@ class Spider(_BaseSpider):
     FILL_SRC = 3           # 至少 3 个源回来才提前收工（只有 1 个源就是上面那个 bug）
     TOPUP_BUDGET = 12.0    # 后台补齐的最长等待
     SEARCH_BUDGET = 2.8      # 影探 2.1s 就回来，其余源最多再等 0.7s
-    HOME_BUDGET = 8.0
+    HOME_BUDGET = 4.5
     CACHE_TTL = 300
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
