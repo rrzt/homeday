@@ -1,11 +1,19 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v1.7
+# sx4k_guest.py   v1.8
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.7'
+#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.8'
 #   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v1.4】。
+# ----------------------------------------------------------------------
+# v1.8 改动（探针全灭 → 问题一定在「壳怎么调用/要什么形状」，不在夸克）：
+#   1) 所有线路 from 名改成纯 ASCII：SX4K-4K-DV / -HQ / -SDR / -SD / -TICKET / -PROBE。
+#      from 会原样回传给 playerContent，中文和「·」「▷」在部分壳里会被过滤或编码错。
+#   2) 探针改成「返回值形状矩阵」5 条，全部用公网固定素材，与夸克无关：
+#      P1 只给 url（无 header）  P2 header 传字符串  P3 header 传字典
+#      P4 走本机代理             P5 换成 m3u8 形态
+#      哪个能播，就说明壳要的是那个形状，照它改真实线路即可。
 # ----------------------------------------------------------------------
 # v1.7 改动（直击「黑屏/一直缓冲」）：
 #   1) 代理发响应头之前先真读 256KB。夸克真链过期时回 502 而不是「200 + 空体」，
@@ -76,7 +84,7 @@ import json
 import time
 import base64
 
-VERSION = '1.7'
+VERSION = '1.8'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -111,6 +119,7 @@ PROBE_LINES = 1                # 详情页末尾附一组「▷ 播放探针」�
 PROBE_URL = ('https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/'
              'Big_Buck_Bunny_360_10s_1MB.mp4')      # 991KB / 10s，Range 实测稳
 PROBE_URL2 = 'https://vjs.zencdn.net/v/oceans.mp4'  # 23MB，备用
+PROBE_M3U8 = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'  # HLS 形态探针
 PROXY_BIND = '0.0.0.0'         # 代理监听全网卡：壳若把 127.0.0.1 改写成本机局域网 IP 也能连
 PLAY_HOST = '127.0.0.1'        # 返给壳的地址主机名；壳改写 host 时也可填本机局域网 IP
 
@@ -432,7 +441,7 @@ def norm_title(s):
     return s.lower()
 
 
-G_DV, G_HB, G_SDR, G_PU = '夸克4K·杜比视界', '夸克4K·高码率', '夸克4K·SDR', '夸克·普画'
+G_DV, G_HB, G_SDR, G_PU = 'SX4K-4K-DV', 'SX4K-4K-HQ', 'SX4K-4K-SDR', 'SX4K-SD'
 G_ORDER = (G_DV, G_HB, G_SDR, G_PU)
 
 
@@ -1318,19 +1327,20 @@ def detail_obj(vid):
         parts.append('[暂未匹配到可用的夸克分享，先给源站票据线路；'
                      '此线路通常播不了，稍后重试或换源]')
         if ticket_from and ticket_url:
-            froms = [ticket_from + '·源站']
+            froms = ['SX4K-TICKET']
             urls = [ticket_url]
 
     if PROBE_LINES:
         eps = []
-        for lab, k in (('A1·公网直链', 'pub'), ('A2·公网直链#2', 'pub2'),
-                       ('B·公网经代理', 'pubp')):
+        for lab, k in (('P1-PLAIN', 'plain'), ('P2-HDR-STR', 'hdrs'),
+                       ('P3-HDR-MAP', 'hdrm'), ('P4-PROXY', 'prox'),
+                       ('P5-M3U8', 'm3u8')):
             eps.append('%s$%s' % (lab, _pack({'k': k})))
-        froms = list(froms) + ['▷ 播放探针']
+        froms = list(froms) + ['SX4K-PROBE']
         urls = list(urls) + ['#'.join(eps)]
-        parts.append('[探针] 最后那组是固定公网测试片，用来分辨问题出在哪一环：'
-                     'A 也播不了→壳的播放通路/本源被限制；A能播B不能→壳连不上本机代理端口；'
-                     'A、B都能播而夸克线不能→夸克真链本身的问题')
+        parts.append('[探针] 最后一组 SX4K-PROBE 全是公网固定素材，与夸克无关，'
+                     '专测「壳要什么形状的返回值」：P1 只给 url；P2 header 传字符串；'
+                     'P3 header 传字典；P4 走本机代理；P5 给 m3u8。哪个能播，就照那个形状改。')
 
     vod = dict(v)
     vod['vod_play_from'] = '$$$'.join(froms)
@@ -1352,17 +1362,36 @@ def play_obj(flag, pid):
                              '等本源匹配到夸克分享后再点这个片子' % code.strip()[:16]}
         return {'parse': 0, 'url': '', 'error': '播放参数解析失败'}
     k = info.get('k')
-    if k in ('pub', 'pub2', 'pubp'):
-        hh = {'User-Agent': UA_PC}
-        tgt = PROBE_URL2 if k == 'pub2' else PROBE_URL
+    if k:
+        ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' \
+             '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        hh = {'User-Agent': ua}
         if k in ('pub', 'pub2'):
-            return {'parse': 0, 'url': tgt, 'header': hh}
-        port = _proxy_start()
-        if port:
-            sid = _proxy_add(tgt, hh)
-            return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
+            return {'parse': 0, 'url': PROBE_URL2 if k == 'pub2' else PROBE_URL,
                     'header': hh}
-        return {'parse': 0, 'url': tgt, 'header': hh}
+        if k == 'plain':                       # 最简：只有 url，没有 header
+            return {'parse': 0, 'url': PROBE_URL}
+        if k == 'hdrs':                        # header 用字符串形式
+            return {'parse': 0, 'url': PROBE_URL, 'header': 'User-Agent$' + ua}
+        if k == 'hdrm':                        # header 用字典形式
+            return {'parse': 0, 'url': PROBE_URL, 'header': hh}
+        if k == 'm3u8':                        # 换成 m3u8 形态试
+            return {'parse': 0, 'url': PROBE_M3U8, 'header': hh}
+        if k == 'prox':                        # 走本机代理
+            port = _proxy_start()
+            if port:
+                sid = _proxy_add(PROBE_URL, hh)
+                return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
+                        'header': hh}
+            return {'parse': 0, 'url': PROBE_URL, 'header': hh}
+        if k == 'pubp':
+            port = _proxy_start()
+            if port:
+                sid = _proxy_add(PROBE_URL, hh)
+                return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
+                        'header': hh}
+            return {'parse': 0, 'url': PROBE_URL, 'header': hh}
+        return {'parse': 0, 'url': PROBE_URL, 'header': hh}
     if info.get('pan') != 'quark':
         return {'parse': 0, 'url': '', 'error': '暂只支持夸克线路'}
 
