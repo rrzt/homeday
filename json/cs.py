@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v2.4
+# sx4k_guest.py   v2.5
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) VERSION = '2.4'
-#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.4】。
+#   (1) 本注释标题行        (2) VERSION = '2.5'
+#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.5】。
+# ----------------------------------------------------------------------
+# v2.5 改动（4K 通道已通，但只有少数新片有夸克源 → 补 1080P 兜底，任何片都能播）：
+#   1) 新增 SX4K-1080P 组：夸克分享没命中时，从 3 个公开采集接口（modu/bdzy/zuid）
+#      按片名取 m3u8 直链。老片、冷门片因此也能播，画质 1080p。
+#      夸克命中时这条也留着——4K 码率超带宽时可以切它流畅看。
+#   2) 备用源挂 2 条（FB_WANT=2）：实测采集节点会 503 抖动（modu 时好时坏），
+#      两条能互相顶替；只保留 .m3u8/.mp4 结尾的真直链，/play/ 这种网页一律丢弃。
+#   3) 预算：夸克 6.0s 优先（给够，别把 4K 挤掉），备用源 3.5s（FB_BUDGET）。
+#      详情页首次约 7~18s，命中后有缓存的第二次会快得多。
 # ----------------------------------------------------------------------
 # v2.4 改动（有画面了但卡顿 → 卡的原因量出来了，是「走错通道」+「游客限速」）：
 #   1) 关掉 -DIRECT。实测夸克对「直连单连接」只给 ~100KB/s，用户看到的
@@ -139,7 +148,7 @@ import json
 import time
 import base64
 
-VERSION = '2.4'
+VERSION = '2.5'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -149,9 +158,19 @@ SX4K_API = 'http://8.134.205.252:39466/pz/sx4k.php/api.php/provide/vod/'
 K4_SITE = 'https://4kzn.com'
 POMO_SITE = 'https://pomo.mom'
 
-PROVIDERS = ('4kzn', 'pomo')   # 分享来源顺序；只留一个也行
+PROVIDERS = ('4kzn', 'pomo')
+
+# 备用直链源（公开采集接口，返回 m3u8）：夸克分享没命中时兜底，
+# 保证「任何一部片子都能点开看」，只是画质是 1080p 而不是 4K
+FB_APIS = (('modu', 'https://caiji.moduapi.cc/api.php/provide/vod/'),
+           ('bdzy', 'https://api.apibdzy.com/api.php/provide/vod/'),
+           ('zuid', 'https://api.zuidapi.com/api.php/provide/vod/'))
+FB_MAX = 60                    # 单部最多保留多少集（剧集防爆）
+FALLBACK_LINE = 1              # 是否给 1080P 备用组（兜底，保证每部片都能播）
+FB_WANT = 2                    # 备用源凑够 2 条就停（多挂几条能互相顶替，又不拖慢详情）
+FB_BUDGET = 3.5                # 备用源整体墙钟上限（秒）：宁可少一条，也不让详情页卡住
 K4_MAX_TRY = 3                 # 每个片子最多试几篇文章
-FIND_BUDGET = 6.0              # 找分享的时间预算（秒），超了回落票据线路
+FIND_BUDGET = 6.0              # 找分享的时间预算（秒）：夸克 4K 优先，预算要给够
 CACHE_TTL = 6 * 3600           # 片名→分享 缓存
 SHARE_TTL = 3 * 3600           # 夸克直链缓存（官方约 6 小时，留足安全余量）
 
@@ -1198,11 +1217,75 @@ def find_share(name, year=''):
     return None
 
 
+def _parse_play_url(pu):
+    """把采集接口的 vod_play_url 解析成 [(集名, m3u8 url)]。
+    形状：'正片$https://x/index.m3u8#第2集$https://y/2.m3u8'（可能带 $$$ 多线路）"""
+    out = []
+    pu = str(pu or '')
+    for grp in pu.split('$$$'):
+        for ep in grp.split('#'):
+            ep = ep.strip()
+            if not ep or '$' not in ep:
+                continue
+            lab, u = ep.rsplit('$', 1)
+            u = u.strip()
+            if not u.startswith('http'):
+                continue
+            # 只留能直接播的：采集站有的给的是 /play/xxx 网页，壳播不了
+            low = u.lower().split('?')[0]
+            if not (low.endswith('.m3u8') or low.endswith('.mp4')):
+                continue
+            out.append((clean_label(lab) or '正片', u))
+        if out:
+            break                      # 只取第一条线路，避免集数爆炸
+    return out[:FB_MAX]
+
+
+def fb_search_all(name, year=''):
+    """夸克分享没命中时的兜底：从多个公开采集接口按片名取 m3u8 直链。
+    返回 [(源名, 片名, [(集名,url)], 备注)]，各源都可能给出（某节点 503 时能切另一条）。"""
+    nm = norm_title(name)
+    if not nm:
+        return []
+    key = 'fb:%s' % nm
+    hit = cache_get(key)
+    if hit is not None:
+        return hit or []
+    short = re.split(r'[:：\-–—]', str(name))[0].strip()
+    out, seen = [], set()
+    _t0 = time.time()
+    for pname, api in FB_APIS:
+        if len(out) >= int(FB_WANT) or (time.time() - _t0) > FB_BUDGET:
+            break
+        got = None
+        for wd in ([name, short] if short and short != str(name) else [name]):
+            if not wd or got:
+                continue
+            try:
+                d = cms({'ac': 'detail', 'wd': wd}, timeout=min(6.0, max(2.0, FB_BUDGET - (time.time() - _t0))), api=api)
+            except BaseException:
+                continue
+            for v in (d.get('list') or [])[:5]:
+                cn = norm_title(v.get('vod_name') or '')
+                if not cn or not (cn == nm or nm in cn or cn in nm):
+                    continue
+                eps = _parse_play_url(v.get('vod_play_url'))
+                if eps:
+                    got = (pname, v.get('vod_name') or name, eps,
+                           str(v.get('vod_remarks') or ''))
+                    break
+        if got and got[2][0][1] not in seen:
+            seen.add(got[2][0][1])
+            out.append(got)
+    cache_set(key, out, CACHE_TTL if out else 1800)
+    return out
+
+
 # ----------------------------------------------------------------------
 # 星影4K（CMS）
 # ----------------------------------------------------------------------
-def cms(params, timeout=None):
-    d = jload(http(SX4K_API, headers={'User-Agent': UA_PC}, params=params,
+def cms(params, timeout=None, api=None):
+    d = jload(http(api or SX4K_API, headers={'User-Agent': UA_PC}, params=params,
                    timeout=timeout or TIMEOUT)[2]) or {}
     return d if isinstance(d, dict) else {}
 
@@ -1557,6 +1640,35 @@ def detail_obj(vid):
             froms = ['SX4K-TICKET']
             urls = [ticket_url]
 
+    # 1080P 备用组：公开采集接口的 m3u8 直链。夸克 4K 没命中时它就是主线，
+    # 夸克命中了也留着——4K 码率超出带宽时可以切它流畅看
+    if FALLBACK_LINE:
+        _fbs = []
+        try:
+            _fbs = fb_search_all(name, year)
+        except BaseException:
+            _fbs = []
+        if _fbs:
+            _line, _names = [], []
+            for _pname, _vn, _eps, _rem in _fbs:
+                if len(_eps) > 3:                  # 剧集：只挂第一个源，避免集数翻倍
+                    if _names:
+                        break
+                _names.append(_pname)
+                for _i, (_lb, _u) in enumerate(_eps):
+                    _tag = ('[备·%s]%s' % (_pname, _lb)) if _i == 0 \
+                        else ('[备·%s]%d.%s' % (_pname, _i + 1, _lb))
+                    _line.append('%s$%s' % (_tag[:44], _pack({'k': 'fb', 'u': _u})))
+            if _line:
+                froms = list(froms) + ['SX4K-1080P']
+                urls = list(urls) + ['#'.join(_line)]
+                parts.append('[1080P 备用] 来自 %s，共 %d 条｜夸克 4K 没命中时靠它，'
+                             '4K 卡顿或某节点 503 时也可以切另一条流畅看。'
+                             % ('/'.join(_names), len(_line)))
+        elif not got:
+            parts.append('[1080P 备用也没搜到：这个片名在备用接口里同样没有，'
+                         '可能片名不一致或该片无网络资源]')
+
     if PROBE_LINES:
         eps = []
         for lab, k in (('P1-PLAIN-360P', 'plain'), ('P2-HDR-STR-360P', 'hdrs'),
@@ -1628,6 +1740,13 @@ def play_obj(flag, pid):
             return {'parse': 0, 'url': PROBE_URL, 'header': hh}
         if k == 'http':                        # 明文 http，测壳是否只吃 http
             return {'parse': 0, 'url': PROBE_HTTP, 'header': hh}
+        if k == 'fb':                          # 1080P 备用：采集接口给的 m3u8 直链
+            u = str(info.get('u') or '')
+            if not u.startswith('http'):
+                return {'parse': 0, 'url': '', 'error': '备用直链为空'}
+            return {'parse': 0, 'url': u,
+                    'header': {'User-Agent': ua,
+                               'Referer': u.rsplit('/', 1)[0] + '/'}}
         if k == 'raw':                         # 真链直填：不经 playerContent 也能播
             return {'parse': 0, 'url': PROBE_URL, 'header': hh}
         if k == 'pubp':
