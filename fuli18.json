@@ -156,6 +156,7 @@
       "filterable": 1,
       "ext": ""
          },
+	  {
           "key": "fuli6",
       "name": "自拍合集",
       "type": 3,
@@ -165,6 +166,7 @@
       "filterable": 1,
       "ext": ""
          },
+	  {
                    "key": "fuli9",
       "name": "自拍合集",
       "type": 3,
