@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v1.8
+# sx4k_guest.py   v1.9
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.8'
+#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.9'
 #   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v1.4】。
+# ----------------------------------------------------------------------
+# v1.9 改动（对「P1-P5 全灭」最可能的解释下手）：
+#   1) play_obj 不再要求 id 里必须有 $。标准壳传 label$code，但也有的壳自己把 $
+#      拆掉只传 code——旧版第一行就 return「播放参数无法识别」，等于所有线路全灭。
+#      现在兼容：label$code / 只有 code / 整段 from(含 # 分集) 三种形状。
+#   2) 新增「-RAWLINK」线：把夸克真链直接写进 vod_play_url。有些壳根本不调
+#      playerContent，只认 vod_play_url 里的裸地址——这时只有这条线能播。
+#   3) id 是 http 开头时直接当播放地址返回（直填线路的配套）。
+#   4) 探针补两条：P6 明文 http（测壳是否只吃 http）、P7 裸 URL 直填。
 # ----------------------------------------------------------------------
 # v1.8 改动（探针全灭 → 问题一定在「壳怎么调用/要什么形状」，不在夸克）：
 #   1) 所有线路 from 名改成纯 ASCII：SX4K-4K-DV / -HQ / -SDR / -SD / -TICKET / -PROBE。
@@ -84,7 +93,7 @@ import json
 import time
 import base64
 
-VERSION = '1.8'
+VERSION = '1.9'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -110,7 +119,9 @@ TIMEOUT = 20
 PLAY_BUDGET = 8.0              # 整个 playerContent 的墙钟上限（秒）
 PLAY_REQ_TIMEOUT = 6.0         # 播放阶段单次 HTTP 上限（秒）
 PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉让播放器首帧快
-DIRECT_LINE = 1                # 每组第一条额外给一条「·直连」线（不走本机代理）
+DIRECT_LINE = 1                # 每组第一条额外给一条 -DIRECT 线（走 playerContent，给真链）
+RAW_LINE = 1                   # 每组第一条额外给一条 -RAWLINK 线（真链直接写进 vod_play_url）
+RAW_BUDGET = 4.0               # 详情页取直链填 RAW 线的总预算（秒），超了就不填
 DIAG = 1                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
 DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
 
@@ -120,6 +131,7 @@ PROBE_URL = ('https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/'
              'Big_Buck_Bunny_360_10s_1MB.mp4')      # 991KB / 10s，Range 实测稳
 PROBE_URL2 = 'https://vjs.zencdn.net/v/oceans.mp4'  # 23MB，备用
 PROBE_M3U8 = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'  # HLS 形态探针
+PROBE_HTTP = 'http://vjs.zencdn.net/v/oceans.mp4'   # 明文 http，不跳转，实测 206
 PROXY_BIND = '0.0.0.0'         # 代理监听全网卡：壳若把 127.0.0.1 改写成本机局域网 IP 也能连
 PLAY_HOST = '127.0.0.1'        # 返给壳的地址主机名；壳改写 host 时也可填本机局域网 IP
 
@@ -431,8 +443,9 @@ def clean_label(name):
     s = str(name or '')
     s = re.sub(r'\.\w{2,5}$', '', s)      # 去扩展名
     s = re.sub(r'[\$#]+', ' ', s)          # $ # 是线路分隔符
+    s = re.sub(r'[\[\]【】]', ' ', s)
     s = re.sub(r'\s+', ' ', s).strip()
-    return s or '视频'
+    return (s[:60].strip() or '视频')
 
 
 def norm_title(s):
@@ -1203,6 +1216,34 @@ def _unpack(s):
         return {}
 
 
+_RAW_BUDGET = [0.0]
+
+
+def _raw_link(f):
+    """把夸克真链直接写进 vod_play_url（不经过 playerContent）。
+    有些壳拿到 id 后不调 playerContent，而是直接把播放地址交给播放器；
+    这时只有「直填」线路能播。直链有时效，重进详情即刷新。"""
+    if not RAW_LINE:
+        return ''
+    if _RAW_BUDGET[0] and time.time() > _RAW_BUDGET[0]:
+        return ''
+    ck = 'dl:%s' % f.get('fid')
+    u = cache_get(ck)
+    if not u:
+        try:
+            u = _QK.direct({'fid': f['fid'], 'shareId': f['shareId'],
+                            'stoken': f['stoken'],
+                            'share_fid_token': f.get('share_fid_token') or '',
+                            'pdir_fid': f.get('pdir_fid') or ''})
+        except BaseException:
+            u = ''
+        if u:
+            cache_set(ck, u, SHARE_TTL)
+    if not u or ('$' in u or '#' in u):
+        return ''
+    return u
+
+
 def _mk_info(f, mode):
     return {'pan': 'quark', 'fid': f['fid'], 'shareId': f['shareId'],
             'stoken': f['stoken'], 'tok': f.get('share_fid_token') or '',
@@ -1226,10 +1267,13 @@ def build_quark_lines(files):
             if sz:
                 label = '%s (%s)' % (label, sz)
             eps.append('%s$%s' % (label, _pack(_mk_info(f, 'p'))))
-            # 每组第一条额外给一条「直连」线：不经本机代理，直接把夸克真链交给
-            # 播放器兜底——代理起不来、或壳连不上 127.0.0.1 时靠它
-            if DIRECT_LINE and i == 0:
-                eps.append('%s·直连$%s' % (label, _pack(_mk_info(f, 'd'))))
+            if i == 0:
+                # 每条附加线路都用纯 ASCII 标签，避免壳对中文/符号的处理差异
+                if DIRECT_LINE:
+                    eps.append('%s-DIRECT$%s' % (label, _pack(_mk_info(f, 'd'))))
+                raw = _raw_link(f)
+                if raw:
+                    eps.append('%s-RAWLINK$%s' % (label, raw))
         froms.append(g)
         urls.append('#'.join(eps))
         notes.append('%s：%d 个文件' % (g, len(arr)))
@@ -1282,6 +1326,7 @@ def _diag(files):
 
 
 def detail_obj(vid):
+    _RAW_BUDGET[0] = time.time() + max(0.0, float(RAW_BUDGET or 4))
     v = cms_detail(vid)
     if not v:
         return {'list': [{'vod_id': str(vid), 'vod_name': '获取失败',
@@ -1334,13 +1379,18 @@ def detail_obj(vid):
         eps = []
         for lab, k in (('P1-PLAIN', 'plain'), ('P2-HDR-STR', 'hdrs'),
                        ('P3-HDR-MAP', 'hdrm'), ('P4-PROXY', 'prox'),
-                       ('P5-M3U8', 'm3u8')):
-            eps.append('%s$%s' % (lab, _pack({'k': k})))
+                       ('P5-M3U8', 'm3u8'), ('P6-HTTP', 'http'),
+                       ('P7-RAWLINK', 'raw')):
+            if k == 'raw':
+                eps.append('%s$%s' % (lab, PROBE_URL))   # 裸 URL，模拟「直填」
+            else:
+                eps.append('%s$%s' % (lab, _pack({'k': k})))
         froms = list(froms) + ['SX4K-PROBE']
         urls = list(urls) + ['#'.join(eps)]
-        parts.append('[探针] 最后一组 SX4K-PROBE 全是公网固定素材，与夸克无关，'
-                     '专测「壳要什么形状的返回值」：P1 只给 url；P2 header 传字符串；'
-                     'P3 header 传字典；P4 走本机代理；P5 给 m3u8。哪个能播，就照那个形状改。')
+        parts.append('[探针] 最后一组 SX4K-PROBE 全是公网固定素材，与夸克无关：'
+                     'P1 只给 url；P2 header 字符串；P3 header 字典；P4 本机代理；'
+                     'P5 m3u8；P6 明文 http；P7 真链直填(不经 playerContent)。'
+                     '哪个能播就照那个形状改。')
 
     vod = dict(v)
     vod['vod_play_from'] = '$$$'.join(froms)
@@ -1350,10 +1400,22 @@ def detail_obj(vid):
 
 
 def play_obj(flag, pid):
-    raw = str(pid or '')
-    if '$' not in raw:
-        return {'parse': 0, 'url': '', 'error': '播放参数无法识别'}
-    label, code = raw.split('$', 1)
+    raw = str(pid or '').strip()
+    if not raw:
+        return {'parse': 0, 'url': '', 'error': '播放参数为空'}
+    # 不同壳传进来的形状不一样，这里全部兼容：
+    #   label$code（标准）/ 只有 code（壳自己拆过 $）/ 整段 from（含 # 分集）
+    if '#' in raw:
+        raw = raw.split('#')[0].strip()
+    if '$' in raw:
+        label, code = raw.split('$', 1)
+        if '$' in code:                     # 极少见：多段 $
+            code = code.split('$')[0]
+    else:
+        label, code = '', raw
+    code = code.strip()
+    if code.startswith('http'):             # 「直填」线：vod_play_url 里就是真链
+        return {'parse': 0, 'url': code, 'header': _QK.play_headers()}
     info = _unpack(code)
     if not info:
         if RE_SX_TICKET.match(code.strip()) or RE_SX_TICKET.match(raw.strip()):
@@ -1383,6 +1445,10 @@ def play_obj(flag, pid):
                 sid = _proxy_add(PROBE_URL, hh)
                 return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
                         'header': hh}
+            return {'parse': 0, 'url': PROBE_URL, 'header': hh}
+        if k == 'http':                        # 明文 http，测壳是否只吃 http
+            return {'parse': 0, 'url': PROBE_HTTP, 'header': hh}
+        if k == 'raw':                         # 真链直填：不经 playerContent 也能播
             return {'parse': 0, 'url': PROBE_URL, 'header': hh}
         if k == 'pubp':
             port = _proxy_start()
