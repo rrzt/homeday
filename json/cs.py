@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v1.9
+# sx4k_guest.py   v2.0
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.9'
+#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '2.0'
 #   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v1.4】。
+# ----------------------------------------------------------------------
+# v2.0 改动（探针能播了，说明播放通路正常；这一步专治「画质不对」）：
+#   1) 所有直链调用都区分「通道」：rich_text = 原盘（4K 原文件），
+#      video/preview = 转码档（普遍 480p~1080p）。默认 ALLOW_PREVIEW=0，
+#      只要原盘；拿不到原盘就明确报错，绝不偷偷给低画质糊过去。
+#   2) 实测壳不认 HLS(m3u8)，回落时带 m3u8 的地址一律丢弃。
+#   3) -RAWLINK 只在拿到原盘时才填；转码档不直填（避免「能播但不是4K」）。
+#   4) 探针标签直接标 360P，并说明它是小样片、画质低属正常。
+#   5) 详情页【自检】显示本次拿到的是「原盘」还是「转码档」。
 # ----------------------------------------------------------------------
 # v1.9 改动（对「P1-P5 全灭」最可能的解释下手）：
 #   1) play_obj 不再要求 id 里必须有 $。标准壳传 label$code，但也有的壳自己把 $
@@ -93,7 +102,7 @@ import json
 import time
 import base64
 
-VERSION = '1.9'
+VERSION = '2.0'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -122,6 +131,7 @@ PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉�
 DIRECT_LINE = 1                # 每组第一条额外给一条 -DIRECT 线（走 playerContent，给真链）
 RAW_LINE = 1                   # 每组第一条额外给一条 -RAWLINK 线（真链直接写进 vod_play_url）
 RAW_BUDGET = 4.0               # 详情页取直链填 RAW 线的总预算（秒），超了就不填
+ALLOW_PREVIEW = 0              # 是否允许回落到「转码档」：0 只给原盘 4K（推荐），1 允许低画质兜底
 DIAG = 1                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
 DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
 
@@ -637,11 +647,11 @@ class Quark(object):
              'x-clouddrive-st': 'null'}
         base = {'fid': v['fid'], 'fr': 'h5', 'pr': 'ucpro',
                 'pwd_id': sid, 'stoken': st}
-        # 1) rich_text：主域先试；主域不通换 -h 域（各域只试第一个 token，控制总次数）
+        # 1) rich_text：拿的是「原文件直链」——这才是 4K 原盘，优先走这条
         t0 = toks[0] if toks else ''
         for host in QK_RICH_HOSTS:
             if not self._want_time():
-                return ''
+                return ('', '')
             p = dict(base)
             p['fid_token'] = t0
             code, hd, body = http(host + QK_RICH_PATH + '?' + _uq(p), headers=h)
@@ -649,25 +659,28 @@ class Quark(object):
             if d.get('code') == 0:
                 u = (d.get('data') or {}).get('download_url') or ''
                 if u.startswith('http'):
-                    return u
-        # 2) 回落：video/preview（转码档，不是原盘）；最多两次
+                    return (u, 'raw')
+        # 2) 回落：video/preview —— 这是「转码档」，普遍只有 480p~1080p，画质明显低于原盘。
+        #    壳里的 m3u8 也播不了（实测 P5 不行），所以带 m3u8 的一律不要。
+        if not ALLOW_PREVIEW:
+            return ('', '')
         for site, fr in (('https://vt.quark.cn', 'h5'), ('https://pan.quark.cn', 'pc')):
             if not self._want_time():
-                return ''
+                return ('', '')
             p = dict(base)
             p['fid_token'] = t0
             p['fr'] = fr
             p['resolution'] = 'low,normal,high,super,2k,4k'
-            p['supports'] = 'fmp4,m3u8,dolby_vision'
+            p['supports'] = 'fmp4,dolby_vision'
             hh = dict(h)
             hh['Referer'] = site + '/'
             hh['Origin'] = site
             code, hd, body = http(QK_VDEO + '?' + _uq(p), headers=hh)
             d = jload(body) or {}
             for u in _walk_urls(d.get('data') or {}):
-                if 'quark.cn' in u:
-                    return u
-        return ''
+                if 'quark.cn' in u and '.m3u8' not in u.lower():
+                    return (u, 'preview')
+        return ('', '')
 
     def play_headers(self):
         return {'User-Agent': UA_DL, 'Referer': 'https://pan.quark.cn/', 'Accept': '*/*'}
@@ -1231,16 +1244,19 @@ def _raw_link(f):
     u = cache_get(ck)
     if not u:
         try:
-            u = _QK.direct({'fid': f['fid'], 'shareId': f['shareId'],
-                            'stoken': f['stoken'],
-                            'share_fid_token': f.get('share_fid_token') or '',
-                            'pdir_fid': f.get('pdir_fid') or ''})
+            u, kind = _QK.direct({'fid': f['fid'], 'shareId': f['shareId'],
+                                  'stoken': f['stoken'],
+                                  'share_fid_token': f.get('share_fid_token') or '',
+                                  'pdir_fid': f.get('pdir_fid') or ''})
         except BaseException:
-            u = ''
+            u, kind = '', ''
         if u:
             cache_set(ck, u, SHARE_TTL)
+            cache_set('dk:' + str(f.get('fid')), kind, SHARE_TTL)
     if not u or ('$' in u or '#' in u):
         return ''
+    if cache_get('dk:' + str(f.get('fid'))) == 'preview':
+        return ''                      # 转码档不直填，避免用户看到低画质还以为源坏了
     return u
 
 
@@ -1290,12 +1306,13 @@ def _diag(files):
     ck = 'dl:%s' % f0['fid']
     u = cache_get(ck)
     if not u:
-        u = _QK.direct({'fid': f0['fid'], 'shareId': f0['shareId'],
-                        'stoken': f0['stoken'],
-                        'share_fid_token': f0.get('share_fid_token') or '',
-                        'pdir_fid': f0.get('pdir_fid') or ''})
+        u, kind = _QK.direct({'fid': f0['fid'], 'shareId': f0['shareId'],
+                              'stoken': f0['stoken'],
+                              'share_fid_token': f0.get('share_fid_token') or '',
+                              'pdir_fid': f0.get('pdir_fid') or ''})
         if u:
             cache_set(ck, u, SHARE_TTL)
+            cache_set('dk:' + str(f0['fid']), kind, SHARE_TTL)
     dt = time.time() - t0
     port = 0
     try:
@@ -1303,8 +1320,10 @@ def _diag(files):
     except BaseException:
         port = 0
     out = []
+    kd = cache_get('dk:' + str(f0['fid'])) or ''
+    kn = '原盘' if kd == 'raw' else ('转码档(低画质)' if kd == 'preview' else '原盘')
     if u:
-        out.append('[自检] 直链 %.1fs 拿到 ✓' % dt)
+        out.append('[自检] 直链 %.1fs 拿到 ✓ %s' % (dt, kn))
     else:
         out.append('[自检] 直链 %.1fs 为空 ✗（网盘限流/分享失效）' % dt)
     out.append('代理%s' % ((':%d 已就绪' % port) if port else '未启动（只能给直连，速度可能不够）'))
@@ -1360,7 +1379,7 @@ def detail_obj(vid):
         froms, urls, notes = build_quark_lines(files)
         parts.append('夸克来源：%s %s' % (title, link))
         if notes:
-            parts.append('线路：' + '；'.join(notes))
+            parts.append('线路：' + '；'.join(notes) + '（-DIRECT 给真链，-RAWLINK 直填播放地址）')
         parts.append('免登录游客直链，走本机多线程代理；每组第一条另有「·直连」线可试')
         try:
             dg = _diag(files)
@@ -1377,20 +1396,18 @@ def detail_obj(vid):
 
     if PROBE_LINES:
         eps = []
-        for lab, k in (('P1-PLAIN', 'plain'), ('P2-HDR-STR', 'hdrs'),
-                       ('P3-HDR-MAP', 'hdrm'), ('P4-PROXY', 'prox'),
-                       ('P5-M3U8', 'm3u8'), ('P6-HTTP', 'http'),
-                       ('P7-RAWLINK', 'raw')):
+        for lab, k in (('P1-PLAIN-360P', 'plain'), ('P2-HDR-STR-360P', 'hdrs'),
+                       ('P3-HDR-MAP-360P', 'hdrm'), ('P4-PROXY-360P', 'prox'),
+                       ('P5-M3U8-HLS', 'm3u8'), ('P6-HTTP-360P', 'http'),
+                       ('P7-RAWLINK-360P', 'raw')):
             if k == 'raw':
                 eps.append('%s$%s' % (lab, PROBE_URL))   # 裸 URL，模拟「直填」
             else:
                 eps.append('%s$%s' % (lab, _pack({'k': k})))
         froms = list(froms) + ['SX4K-PROBE']
         urls = list(urls) + ['#'.join(eps)]
-        parts.append('[探针] 最后一组 SX4K-PROBE 全是公网固定素材，与夸克无关：'
-                     'P1 只给 url；P2 header 字符串；P3 header 字典；P4 本机代理；'
-                     'P5 m3u8；P6 明文 http；P7 真链直填(不经 playerContent)。'
-                     '哪个能播就照那个形状改。')
+        parts.append('[探针] 最后一组 SX4K-PROBE 是 360P 公网小样片（几百KB~23MB），'
+                     '画质本来就低，只用来验证「能不能播」；要看 4K 请点上面 SX4K-4K-* 组。')
 
     vod = dict(v)
     vod['vod_play_from'] = '$$$'.join(froms)
@@ -1479,7 +1496,7 @@ def _play_core(info):
              'stoken': info.get('stoken'), 'share_fid_token': info.get('tok') or '',
              'pdir_fid': info.get('pf') or ''}
         try:
-            u = _QK.direct(v)
+            u, kind = _QK.direct(v)
         except BaseException as e:
             return {'parse': 0, 'url': '', 'error': '取直链失败：%s' % str(e)[:70]}
         if not u:
@@ -1498,7 +1515,7 @@ def _play_core(info):
     # 直链可能已过期（夸克约 6 小时）：探不到大小就重取一次，别拿死链给播放器
     if not st.total and (_remain() is None or _remain() > 2.0):
         try:
-            u2 = _QK.direct(v)
+            u2, _k2 = _QK.direct(v)
         except BaseException:
             u2 = ''
         if u2 and u2 != u:
