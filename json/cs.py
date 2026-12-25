@@ -1,11 +1,29 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v1.5
+# sx4k_guest.py   v1.7
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.5'
+#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.7'
 #   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v1.4】。
+# ----------------------------------------------------------------------
+# v1.7 改动（直击「黑屏/一直缓冲」）：
+#   1) 代理发响应头之前先真读 256KB。夸克真链过期时回 502 而不是「200 + 空体」，
+#      播放器会立刻报错或切线路，不再黑屏干等。（200 空体是「播不了」的典型表现）
+#   2) 播放时若探不到直链大小，判定直链过期，自动重取一次再试；仍不行清缓存。
+#   3) 直链缓存 5 小时收敛到 3 小时，避开夸克 6 小时的有效期临界点。
+#   4) 探针改三条：A1/A2 两条不同 CDN 的公网直链 + B 公网经代理。
+# ----------------------------------------------------------------------
+# v1.6 改动（继续攻「播不了」，把不可观测变成可观测）：
+#   1) 详情页末尾多一组「▷ 播放探针」：A 公网直链、B 公网经代理。
+#      三条真实线路两两对比，就能判定断点：
+#        A 也播不了      → 壳的播放通路问题 / 本源被壳限制（与夸克无关）
+#        A 能播 B 不能   → 壳连不上本机代理端口
+#        A、B 能播，夸克不能 → 夸克真链本身的问题
+#   2) 代理改为监听 0.0.0.0（只放行 127./10./192.168./172. 网段），
+#      这样壳如果把 127.0.0.1 改写成本机局域网 IP 也照样能连；
+#      也可用 ext {"play_host":"192.168.1.5"} 直接指定返给壳的主机名。
+#   3) 新增开关：PROBE_LINES / PLAY_HOST / PROXY_BIND / DIRECT_LINE / DIAG。
 # ----------------------------------------------------------------------
 # v1.5 改动（修「能出详情/线路但播不了」）：
 #   1) 每组第一条额外给一条「·直连」线路：不经本机代理，直接把夸克真链交给
@@ -58,7 +76,7 @@ import json
 import time
 import base64
 
-VERSION = '1.5'
+VERSION = '1.7'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -72,7 +90,7 @@ PROVIDERS = ('4kzn', 'pomo')   # 分享来源顺序；只留一个也行
 K4_MAX_TRY = 3                 # 每个片子最多试几篇文章
 FIND_BUDGET = 6.0              # 找分享的时间预算（秒），超了回落票据线路
 CACHE_TTL = 6 * 3600           # 片名→分享 缓存
-SHARE_TTL = 5 * 3600           # 夸克直链缓存（官方约 6 小时）
+SHARE_TTL = 3 * 3600           # 夸克直链缓存（官方约 6 小时，留足安全余量）
 
 PROXY_ON = True                # 多线程分片代理（环境不支持自动降级）
 PROXY_THREADS = 10             # 分片并发（内存峰值≈线程数×分片大小）
@@ -87,6 +105,14 @@ PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉�
 DIRECT_LINE = 1                # 每组第一条额外给一条「·直连」线（不走本机代理）
 DIAG = 1                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
 DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
+
+# —— v1.6：分辨「壳能不能播这个源」的二分探针 ——
+PROBE_LINES = 1                # 详情页末尾附一组「▷ 播放探针」，两条公网测试线路
+PROBE_URL = ('https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/'
+             'Big_Buck_Bunny_360_10s_1MB.mp4')      # 991KB / 10s，Range 实测稳
+PROBE_URL2 = 'https://vjs.zencdn.net/v/oceans.mp4'  # 23MB，备用
+PROXY_BIND = '0.0.0.0'         # 代理监听全网卡：壳若把 127.0.0.1 改写成本机局域网 IP 也能连
+PLAY_HOST = '127.0.0.1'        # 返给壳的地址主机名；壳改写 host 时也可填本机局域网 IP
 
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -787,8 +813,26 @@ def _make_handler():
         def do_GET(self):
             self._serve(True)
 
+        def _client_ok(self):
+            # 监听 0.0.0.0 后只放行本机/内网，别把通道暴露给外网
+            try:
+                ip = (self.client_address or ('',))[0]
+            except BaseException:
+                ip = ''
+            return (ip.startswith('127.') or ip == '::1' or ip.startswith('10.')
+                    or ip.startswith('192.168.') or ip.startswith('172.')
+                    or ip.startswith('::ffff:127.') or ip.startswith('::ffff:192.168')
+                    or ip.startswith('::ffff:10.'))
+
         def _serve(self, body):
             try:
+                if not self._client_ok():
+                    self.send_response(403)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Connection', 'close')
+                    self.close_connection = True
+                    self.end_headers()
+                    return
                 sid = (self.path or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1]
                 st = _PROXY['items'].get(sid)
                 if st is None:
@@ -823,10 +867,26 @@ def _make_handler():
                 # 每请求一条连接：大小未知时也不会让播放器等在 keep-alive 上干耗
                 self.send_header('Connection', 'close')
                 self.close_connection = True
-                self.end_headers()
                 if not body or length == 0:
+                    self.end_headers()
                     return
-                _pipe(st, start, end, self.wfile)
+                # 发头之前先真读一小段：夸克真链过期时给 502，
+                # 播放器会立刻报错/重试，而不是收到 200 空体后黑屏干等
+                head_len = min(262144, length)
+                first = _seg(st.url, st.headers, start,
+                             start + head_len - 1, retry=1)
+                if not first:
+                    st.ts = 0                     # 让下次重新探测
+                    self.send_response(502)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                self.end_headers()
+                try:
+                    self.wfile.write(first)
+                except BaseException:
+                    return
+                _pipe(st, start + len(first), end, self.wfile)
             except BaseException as e:
                 log('handler err', str(e)[:80])
 
@@ -855,7 +915,7 @@ def _proxy_start():
             class _Srv(ss.ThreadingMixIn, hs.HTTPServer):
                 daemon_threads = True
                 allow_reuse_address = True
-            srv = _Srv(('127.0.0.1', 0), _make_handler())
+            srv = _Srv((PROXY_BIND, 0), _make_handler())
             _PROXY['port'] = srv.server_address[1]
             t = th.Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.3})
             t.daemon = True
@@ -870,6 +930,20 @@ def _proxy_start():
     finally:
         if lk:
             lk.release()
+
+
+def _proxy_add_st(st):
+    """把一个已探测过的 _Stream 挂到代理表里，返回路径 id"""
+    try:
+        sid = base64.urlsafe_b64encode(os.urandom(9)).decode().replace('=', '')
+    except BaseException:
+        sid = str(int(time.time() * 1000)) + str(len(_PROXY['items']))
+    st.ts = time.time()
+    _PROXY['items'][sid] = st
+    if len(_PROXY['items']) > 300:
+        for k, _ in sorted(_PROXY['items'].items(), key=lambda x: x[1].ts)[:80]:
+            _PROXY['items'].pop(k, None)
+    return sid
 
 
 def _proxy_add(url, headers):
@@ -1247,6 +1321,17 @@ def detail_obj(vid):
             froms = [ticket_from + '·源站']
             urls = [ticket_url]
 
+    if PROBE_LINES:
+        eps = []
+        for lab, k in (('A1·公网直链', 'pub'), ('A2·公网直链#2', 'pub2'),
+                       ('B·公网经代理', 'pubp')):
+            eps.append('%s$%s' % (lab, _pack({'k': k})))
+        froms = list(froms) + ['▷ 播放探针']
+        urls = list(urls) + ['#'.join(eps)]
+        parts.append('[探针] 最后那组是固定公网测试片，用来分辨问题出在哪一环：'
+                     'A 也播不了→壳的播放通路/本源被限制；A能播B不能→壳连不上本机代理端口；'
+                     'A、B都能播而夸克线不能→夸克真链本身的问题')
+
     vod = dict(v)
     vod['vod_play_from'] = '$$$'.join(froms)
     vod['vod_play_url'] = '$$$'.join(urls)
@@ -1266,6 +1351,18 @@ def play_obj(flag, pid):
                     'error': '这是源站的网盘票据（%s），本站不放真链、本地播不了；'
                              '等本源匹配到夸克分享后再点这个片子' % code.strip()[:16]}
         return {'parse': 0, 'url': '', 'error': '播放参数解析失败'}
+    k = info.get('k')
+    if k in ('pub', 'pub2', 'pubp'):
+        hh = {'User-Agent': UA_PC}
+        tgt = PROBE_URL2 if k == 'pub2' else PROBE_URL
+        if k in ('pub', 'pub2'):
+            return {'parse': 0, 'url': tgt, 'header': hh}
+        port = _proxy_start()
+        if port:
+            sid = _proxy_add(tgt, hh)
+            return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
+                    'header': hh}
+        return {'parse': 0, 'url': tgt, 'header': hh}
     if info.get('pan') != 'quark':
         return {'parse': 0, 'url': '', 'error': '暂只支持夸克线路'}
 
@@ -1298,16 +1395,31 @@ def _play_core(info):
         cache_set(ck, u, SHARE_TTL)
 
     h = _QK.play_headers()
+    v = {'fid': info.get('fid'), 'shareId': info.get('shareId'),
+         'stoken': info.get('stoken'), 'share_fid_token': info.get('tok') or '',
+         'pdir_fid': info.get('pf') or ''}
+    st = _Stream(u, h)
+    _probe(st, timeout=min(PROBE_TIMEOUT, max(1.5, _remain() or 4)))
+    # 直链可能已过期（夸克约 6 小时）：探不到大小就重取一次，别拿死链给播放器
+    if not st.total and (_remain() is None or _remain() > 2.0):
+        try:
+            u2 = _QK.direct(v)
+        except BaseException:
+            u2 = ''
+        if u2 and u2 != u:
+            u = u2
+            cache_set(ck, u, SHARE_TTL)
+            st = _Stream(u, h)
+            _probe(st, timeout=min(PROBE_TIMEOUT, max(1.5, _remain() or 4)))
+        else:
+            cache_set(ck, None, 1)             # 清掉坏缓存
+
     if str(info.get('m') or 'p') == 'd':        # 「·直连」线：不经代理，直接给夸克真链
         return {'parse': 0, 'url': u, 'header': h}
     port = _proxy_start()
     if port:
-        sid = _proxy_add(u, h)
-        try:
-            _probe(_PROXY['items'].get(sid), timeout=min(PROBE_TIMEOUT, max(1.5, _remain() or 4)))
-        except BaseException:
-            pass
-        return {'parse': 0, 'url': 'http://127.0.0.1:%d/s/%s' % (port, sid),
+        sid = _proxy_add_st(st)
+        return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
                 'header': h}
     return {'parse': 0, 'url': u, 'header': h}
 
@@ -1318,6 +1430,7 @@ def _play_core(info):
 def init(extend=''):
     global SX4K_API, K4_SITE, POMO_SITE, K4_MAX_TRY, PROXY_ON
     global PROXY_THREADS, PROXY_CHUNK, TIMEOUT, PLAY_BUDGET, PLAY_REQ_TIMEOUT
+    global DIRECT_LINE, DIAG, PROBE_LINES, PLAY_HOST, PROXY_BIND
     try:
         ext = extend
         if isinstance(ext, str):
@@ -1337,6 +1450,11 @@ def init(extend=''):
         TIMEOUT = int(ext.get('timeout') or TIMEOUT)
         PLAY_BUDGET = float(ext.get('play_budget') or PLAY_BUDGET)
         PLAY_REQ_TIMEOUT = float(ext.get('play_timeout') or PLAY_REQ_TIMEOUT)
+        DIRECT_LINE = int(ext.get('direct_line', DIRECT_LINE))
+        DIAG = int(ext.get('diag', DIAG))
+        PROBE_LINES = int(ext.get('probe_lines', PROBE_LINES))
+        PLAY_HOST = str(ext.get('play_host') or PLAY_HOST)
+        PROXY_BIND = str(ext.get('proxy_bind') or PROXY_BIND)
     except BaseException:
         pass
     return True
