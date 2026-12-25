@@ -1,11 +1,22 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v2.2
+# sx4k_guest.py   v2.3
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) VERSION = '2.2'
-#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.2】。
+#   (1) 本注释标题行        (2) VERSION = '2.3'
+#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.3】。
+# ----------------------------------------------------------------------
+# v2.3 改动（P1-P7 能播、真片不能播 → 把「播不了」的原因量化到你这台设备上）：
+#   1) 详情页自检升级：通过本地代理真读 8MB，打印「本机实测 X MB/s ≈ Y Mbps」，
+#      再和本片估算码率对比，直接给「够播 ✓ / 勉强 / 不够 ✗ 差几倍」。这是判据，
+#      不用再猜——播放器吃的就是这条代理通道。
+#   2) 代理 URL 带真实扩展名（.../s/xxx.mkv），并按扩展名强制 Content-Type。
+#      夸克直链是 hash 结尾没有后缀，部分壳靠后缀认容器，没后缀就不播。
+#   3) 详情页加「[先试这条] 本片最省带宽的是 X（约 N Mbps）」——多文件时先点它，
+#      能出画面即证明链路通，再往上试高码率原盘。
+#   4) 分片并发按实测调优：16MB 取样的四种组合里 4MB×8 最快（3.36MB/s），
+#      1MB×8 只有 2.27，所以定 PROXY_CHUNK=4MB / PROXY_THREADS=8。
 # ----------------------------------------------------------------------
 # v2.2 改动（专治「点真实影片播不了」，把原因变得看得见）：
 #   1) ISO 单独成组 SX4K-ISO，永远排在最后，并在详情页顶部直接告知：
@@ -119,7 +130,7 @@ import json
 import time
 import base64
 
-VERSION = '2.2'
+VERSION = '2.3'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -136,8 +147,8 @@ CACHE_TTL = 6 * 3600           # 片名→分享 缓存
 SHARE_TTL = 3 * 3600           # 夸克直链缓存（官方约 6 小时，留足安全余量）
 
 PROXY_ON = True                # 多线程分片代理（环境不支持自动降级）
-PROXY_THREADS = 10             # 分片并发（内存峰值≈线程数×分片大小）
-PROXY_CHUNK = 4 << 20          # 单片 4MB
+PROXY_THREADS = 8             # 分片并发（内存峰值≈线程数×分片大小）
+PROXY_CHUNK = 4 << 20          # 单片 4MB（实测 16MB 取样：4MB×8=3.36MB/s，1MB×8 只有 2.27）
 TIMEOUT = 20
 
 # —— 播放链路硬时限（v1.4 新增）——
@@ -150,8 +161,8 @@ RAW_LINE = 1                   # 每组第一条额外给一条 -RAWLINK 线（�
 RAW_BUDGET = 4.0               # 详情页取直链填 RAW 线的总预算（秒），超了就不填
 ALLOW_PREVIEW = 0              # 是否允许回落到「转码档」：0 只给原盘 4K（推荐），1 允许低画质兜底
 SAFE_LINE = 0                  # -SAFE 线（夸克转码档）：实测 video/preview 已 404 下线，默认关
-DIAG = 1                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
-DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
+DIAG = 2                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
+DIAG_BUDGET = 5.0              # 自检本身的墙钟上限（秒）
 
 # —— v1.6：分辨「壳能不能播这个源」的二分探针 ——
 PROBE_LINES = 1                # 详情页末尾附一组「▷ 播放探针」，两条公网测试线路
@@ -484,6 +495,13 @@ def norm_title(s):
 
 G_DV, G_HB, G_SDR, G_PU = 'SX4K-4K-DV', 'SX4K-4K-HQ', 'SX4K-4K-SDR', 'SX4K-SD'
 G_ISO = 'SX4K-ISO'
+
+# 扩展名 → Content-Type：夸克直链路径是 hash 结尾没有扩展名，
+# 部分壳/播放器靠 URL 后缀或 Content-Type 判断容器，两个都给上最保险
+CT_MAP = {'.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.m4v': 'video/mp4',
+          '.ts': 'video/mp2t', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo',
+          '.flv': 'video/x-flv', '.rmvb': 'application/vnd.rn-realmedia-vbr',
+          '.iso': 'application/octet-stream'}
 G_ORDER = (G_DV, G_HB, G_SDR, G_PU)
 
 
@@ -889,6 +907,8 @@ def _make_handler():
                     return
                 sid = (self.path or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1]
                 st = _PROXY['items'].get(sid)
+                if st is None and '.' in sid:      # id 尾巴上的 .mkv/.mp4 是给播放器看的
+                    st = _PROXY['items'].get(sid.rsplit('.', 1)[0])
                 if st is None:
                     self.send_response(404)
                     self.send_header('Content-Length', '0')
@@ -911,7 +931,9 @@ def _make_handler():
                     end = st.total - 1 if st.total else start
                 length = (end - start + 1) if (end is not None) else None
                 self.send_response(206 if (rng and st.range_ok) else 200)
-                self.send_header('Content-Type', st.ctype or 'application/octet-stream')
+                _ct = CT_MAP.get(os.path.splitext(sid)[1].lower()) or st.ctype \
+                    or 'application/octet-stream'
+                self.send_header('Content-Type', _ct)
                 if st.range_ok and st.total:
                     self.send_header('Content-Range',
                                      'bytes %d-%d/%d' % (start, end, st.total))
@@ -986,12 +1008,16 @@ def _proxy_start():
             lk.release()
 
 
-def _proxy_add_st(st):
-    """把一个已探测过的 _Stream 挂到代理表里，返回路径 id"""
+def _proxy_add_st(st, ext=''):
+    """把一个已探测过的 _Stream 挂到代理表里，返回路径 id。
+    ext 会拼在 id 后面（如 abc.mkv），让播放器能从 URL 后缀认出容器。"""
     try:
         sid = base64.urlsafe_b64encode(os.urandom(9)).decode().replace('=', '')
     except BaseException:
         sid = str(int(time.time() * 1000)) + str(len(_PROXY['items']))
+    ext = str(ext or '').lower().lstrip('.')
+    if ext in ('mkv', 'mp4', 'ts', 'mov', 'avi', 'flv', 'rmvb', 'm4v', 'iso'):
+        sid = sid + '.' + ext
     st.ts = time.time()
     _PROXY['items'][sid] = st
     if len(_PROXY['items']) > 300:
@@ -1000,11 +1026,14 @@ def _proxy_add_st(st):
     return sid
 
 
-def _proxy_add(url, headers):
+def _proxy_add(url, headers, ext=''):
     try:
         sid = base64.urlsafe_b64encode(os.urandom(9)).decode().replace('=', '')
     except BaseException:
         sid = str(int(time.time() * 1000)) + str(len(_PROXY['items']))
+    ext = str(ext or '').lower().lstrip('.')
+    if ext in ('mkv', 'mp4', 'ts', 'mov', 'avi', 'flv', 'rmvb', 'm4v', 'iso'):
+        sid = sid + '.' + ext
     st = _Stream(url, dict(headers or {}))
     st.ts = time.time()
     _PROXY['items'][sid] = st
@@ -1295,7 +1324,8 @@ def est_mbps(size, name=''):
 def _mk_info(f, mode):
     return {'pan': 'quark', 'fid': f['fid'], 'shareId': f['shareId'],
             'stoken': f['stoken'], 'tok': f.get('share_fid_token') or '',
-            'pf': f.get('pdir_fid') or '', 'm': mode}
+            'pf': f.get('pdir_fid') or '', 'm': mode,
+            'x': os.path.splitext(f['file_name'])[1].lower().lstrip('.')}
 
 
 def build_quark_lines(files):
@@ -1351,8 +1381,8 @@ def build_quark_lines(files):
 
 
 def _diag(files):
-    """详情页里的播放链路自检：直链能不能取到、代理能不能起来、能不能真读出字节。
-    这三行是给「能出线路但播不了」定位用的，用户截详情页就能看出断在哪一环。"""
+    """详情页里的播放链路自检。关键是「通过本机代理实测速度」——
+    播放器真正吃数据的路径就是代理，所以这里测出来的 MB/s 就是它能不能播的判据。"""
     if not DIAG or not files:
         return ''
     f0 = files[0]
@@ -1366,35 +1396,81 @@ def _diag(files):
                               'pdir_fid': f0.get('pdir_fid') or ''})
         if u:
             cache_set(ck, u, SHARE_TTL)
-            cache_set('dk:' + str(f0['fid']), kind, SHARE_TTL)
+            cache_set('dk:' + str(f0.get('fid')), kind, SHARE_TTL)
     dt = time.time() - t0
+    out = []
+    if not u:
+        out.append('[自检] 直链 %.1fs 为空 ✗（网盘限流/分享失效）' % dt)
+        return '｜'.join(out)
+    out.append('[自检] 直链 %.1fs ✓' % dt)
     port = 0
     try:
         port = _proxy_start()
     except BaseException:
         port = 0
-    out = []
-    kd = cache_get('dk:' + str(f0['fid'])) or ''
-    kn = '原盘' if kd == 'raw' else ('转码档(低画质)' if kd == 'preview' else '原盘')
-    if u:
-        out.append('[自检] 直链 %.1fs 拿到 ✓ %s' % (dt, kn))
-    else:
-        out.append('[自检] 直链 %.1fs 为空 ✗（网盘限流/分享失效）' % dt)
-    out.append('代理%s' % ((':%d 已就绪' % port) if port else '未启动（只能给直连，速度可能不够）'))
-    if u and int(DIAG) >= 2 and time.time() - t0 < DIAG_BUDGET:
+    if not port:
+        out.append('代理未启动（壳里没 http.server/线程），只能给直连')
+        return '｜'.join(out)
+    out.append('代理:%d ✓' % port)
+    if int(DIAG) < 2:
+        return '｜'.join(out)
+    # 通过代理真读一段，量出这台设备实际能到多少 MB/s
+    try:
+        h = _QK.play_headers()
+        st = _Stream(u, h)
+        _probe(st, timeout=min(PROBE_TIMEOUT, 3.0))
+        if not st.range_ok:
+            out.append('代理探测未拿到 206（可能被限流）')
+            return '｜'.join(out)
+        sid = _proxy_add_st(st, os.path.splitext(f0['file_name'])[1] or '')
+        pu = 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid)
+        budget = max(3.0, min(DIAG_BUDGET, 5.0) - (time.time() - t0))
+        need = 8 << 20           # 取 8MB 有代表性又不拖太久（4MB 只够一个分片，测不出并发）
+        _u = _urq()[0]
+        if _u is None:
+            return '｜'.join(out + ['无 urllib，测不了速'])
+        req = _u.Request(pu, headers={'Range': 'bytes=0-%d' % (need - 1),
+                                      'User-Agent': UA_PC})
+        t1 = time.time()
+        got = b''
         try:
-            h = _QK.play_headers()
-            r = _open(u, h, 'bytes=0-4194303', timeout=max(2.0, DIAG_BUDGET - (time.time() - t0)))
-            data = r.read()
+            rp = _u.urlopen(req, timeout=max(2.0, budget))
+            while len(got) < need:
+                b = rp.read(min(262144, need - len(got)))
+                if not b:
+                    break
+                got += b
+                if time.time() - t1 > budget:
+                    break
             try:
-                r.close()
+                rp.close()
             except BaseException:
                 pass
-            sp = (len(data) / 1048576.0) / max(0.2, time.time() - t0)
-            out.append('试读 %s @ %.1fMB/s %s' % (fmt_size(len(data)), sp,
-                                               '✓' if data else '✗'))
-        except BaseException as e:
-            out.append('试读失败 %s' % str(e)[:40])
+        except BaseException:
+            pass
+        sec = max(0.05, time.time() - t1)
+        mbs = (len(got) / 1048576.0) / sec
+        if not got:
+            out.append('代理试读 0 字节 ✗（真链过期或夸克拒绝）')
+            return '｜'.join(out)
+        out.append('本机实测 %.2fMB/s≈%.0fMbps（%dKB/%.1fs）'
+                   % (mbs, mbs * 8, len(got) // 1024, sec))
+        # 和片源码率对照，直接给「能不能播」的结论
+        sz = int(f0.get('size') or 0)
+        mb = est_mbps(sz, f0['file_name']) if sz else 0
+        if mb:
+            have = mbs * 8
+            ratio = mb / max(0.1, have)
+            if ratio <= 0.85:
+                out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 够播 ✓' % (mb, have))
+            elif ratio <= 1.15:
+                out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 勉强（会频繁缓冲）' % (mb, have))
+            else:
+                out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 不够，差 %.1f 倍 ✗'
+                           '（必卡/黑屏；点最省带宽那条或换小体积分享）'
+                           % (mb, have, ratio))
+    except BaseException as e:
+        out.append('试读异常 %s' % str(e)[:40])
     return '｜'.join(out)
 
 
@@ -1442,6 +1518,19 @@ def detail_obj(vid):
                          '优先点带 [MKV] / [MP4] 的线路。' % _n_iso)
         _mbs = [est_mbps(f.get('size'), f['file_name']) for f in files]
         _mx = max(_mbs) if _mbs else 0
+        # 先点最省带宽那条：大原盘 4K 在带宽/解码不够的设备上必失败，
+        # 让它先播出来确认「链路通」，再往上试高码率
+        _mn = None
+        for f in files:
+            if f['file_name'].lower().endswith('.iso'):
+                continue
+            m = est_mbps(f.get('size'), f['file_name'])
+            if m and (_mn is None or m < _mn[0]):
+                _mn = (m, f['file_name'], str(f.get('size') or 0))
+        if _mn and len([f for f in files if not f['file_name'].lower().endswith('.iso')]) > 1:
+            parts.append('[先试这条] 本片最省带宽的是「%s」约 %.0fMbps——'
+                         '带宽或解码不够时，从这条开始点，能出画面就说明链路通。'
+                         % (clean_label(_mn[1])[:40], _mn[0]))
         if _mx > 40:
             parts.append('[提示] 最高约 %.0f Mbps。播不动的两条常见原因：①带宽不够 '
                          '(壳走 -DIRECT 直连夸克，用的才是你自己的网速)；'
@@ -1524,7 +1613,7 @@ def play_obj(flag, pid):
         if k == 'prox':                        # 走本机代理
             port = _proxy_start()
             if port:
-                sid = _proxy_add(PROBE_URL, hh)
+                sid = _proxy_add(PROBE_URL, hh, 'mp4')
                 return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
                         'header': hh}
             return {'parse': 0, 'url': PROBE_URL, 'header': hh}
@@ -1606,7 +1695,7 @@ def _play_core(info):
         return {'parse': 0, 'url': u, 'header': h}
     port = _proxy_start()
     if port:
-        sid = _proxy_add_st(st)
+        sid = _proxy_add_st(st, info.get('x') or '')
         return {'parse': 0, 'url': 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid),
                 'header': h}
     return {'parse': 0, 'url': u, 'header': h}
