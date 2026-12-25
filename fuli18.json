@@ -105,7 +105,7 @@
       "ext": ""
       // "jar": "https://gh-proxy.org/https://raw.githubusercontent.com/bestttfc/jiema/main/tao.jar"
     },
-                {
+    {
       "key": "fuli1",
       "name": "综合1",
       "type": 3,
@@ -116,7 +116,7 @@
       "ext": ""
       // "jar": "https://gh-proxy.org/https://raw.githubusercontent.com/bestttfc/jiema/main/tao.jar"
     },
-                  {
+    {
       "key": "fuli2",
       "name": "综合2",
       "type": 3,
@@ -126,7 +126,7 @@
       "filterable": 1,
       "ext": ""
          },
-                           {
+      {
       "key": "fuli7",
       "name": "综合3",
       "type": 3,
@@ -136,7 +136,7 @@
       "filterable": 1,
       "ext": ""
          },
-                           {
+   {
       "key": "fuli3",
       "name": "东亚1",
       "type": 3,
@@ -146,7 +146,7 @@
       "filterable": 1,
       "ext": ""
          },
-                                    {
+   {
       "key": "fuli5",
       "name": "传媒合集",
       "type": 3,
@@ -156,8 +156,8 @@
       "filterable": 1,
       "ext": ""
          },
-	  {
-          "key": "fuli6",
+         {
+       "key": "fuli6",
       "name": "自拍合集",
       "type": 3,
       "api": "https://dl.kstore.dev/download/11325/py/ful%E8%87%AA%E6%8B%8D.py",
@@ -166,8 +166,8 @@
       "filterable": 1,
       "ext": ""
          },
-	  {
-                   "key": "fuli9",
+         {
+      "key": "fuli9",
       "name": "自拍合集",
       "type": 3,
       "api": "https://dl.kstore.dev/download/11325/py/ful%E4%B8%89%E6%BA%90.py",
@@ -8865,8 +8865,3 @@
     "cms.qdwght.com"
   ]
 }
-
-
-
-
-×
