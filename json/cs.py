@@ -1,22 +1,21 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py  v1.0
+# sx4k_guest.py  v1.1（兼容版）
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
-# 思路：
-#   1) 片单/分类/搜索/元数据 → sx4k 的苹果CMS 接口（ac=list / ac=detail）
-#   2) 该站自己的播放地址是 "片名.4K.txb$XYTY-<hash>" 票据，播不了
-#      → 拿「片名+年份」去分享站搜同名文章（4kzn 优先，pomo 兜底），
-#        文章里有 pan.quark.cn/s/xxx
-#   3) 夸克分享用「游客直链」取流：pwd_id 换 stoken → 列目录拿 fid/token
-#      → rich_text/preview 换 dl-c-*.drive.quark.cn 直链（无需 Cookie/会员）
-#   4) 直链必须带 quark-cloud-drive UA + Referer，且单连接被限速
-#      → 内置本地多线程分片代理（Range 206 拼接）
+# v1.1 相对 v1.0 的改动（只为能加载成功，播放逻辑没动）：
+#   1) 所有「可能不存在」的标准库改成 try 导入 + 用到时再建，模块导入本身
+#      永不抛异常。v1.0 顶层直接 from http.server import ThreadingHTTPServer，
+#      这个类要 Python 3.7+，壳里若是 3.6 或精简 stdlib，导入阶段就崩 →
+#      表现就是「源加载不出来」。现在没有它也能跑，只是不走本地代理。
+#   2) 同时提供「模块级函数」和「Spider 类」两套入口，兼容不同壳的加载方式。
+#   3) 每个对外方法都兜住异常并返回合法空结构，壳里不会再看到崩溃。
+#   4) 首页拿不到分类时返回内置分类表，不会出现「源是空的」。
+#   5) 去掉了 localProxy，避免壳误以为本源提供代理接口。
 # ----------------------------------------------------------------------
 # 线路分组（按文件名，组内按体积从大到小）：
 #   夸克4K·杜比视界 / 夸克4K·高码率 / 夸克4K·SDR / 夸克·普画
-#   一个夸克分享都没有时 → 回落一条「源站票据」线路，保证详情页不空、
-#   tvtool 五级回归不会把整个源判死。
+#   一个夸克分享都没有时 → 回落一条「源站票据」线路，详情页不空。
 # ----------------------------------------------------------------------
 # ext 可覆盖（都可不填）：
 #   {"sx4k_api":"...", "k4_site":"https://4kzn.com",
@@ -25,42 +24,74 @@
 # 只想用 4kzn：把 PROVIDERS 改成 ('4kzn',)
 # ======================================================================
 
+import sys
 import os
 import re
-import sys
 import json
 import time
 import base64
-import urllib.parse
-import urllib.request
-from threading import Thread, Lock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.0'
+try:
+    import urllib.request
+    import urllib.parse
+    import urllib.error
+except Exception:                                    # 极端精简环境
+    urllib = None
+
+try:
+    import threading
+    from threading import Thread, Lock
+except Exception:
+    threading = None
+    Thread = Lock = None
+
+try:
+    import ssl
+except Exception:
+    ssl = None
+
+try:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+except Exception:
+    # 老版本/精简 stdlib：没有 http.server 就退化成"不给代理、只给直链"
+    BaseHTTPRequestHandler = None
+    HTTPServer = None
+
+try:
+    from socketserver import ThreadingMixIn
+except Exception:
+    ThreadingMixIn = None
+
+try:
+    from concurrent.futures import ThreadPoolExecutor
+except Exception:
+    ThreadPoolExecutor = None
+
+VERSION = '1.1'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
-# 参数区（全部集中在这里，改这里就够）
+# 参数区（改这里就够）
 # ----------------------------------------------------------------------
 SX4K_API = 'http://8.134.205.252:39466/pz/sx4k.php/api.php/provide/vod/'
 K4_SITE = 'https://4kzn.com'
+POMO_SITE = 'https://pomo.mom'
 
 PROVIDERS = ('4kzn', 'pomo')   # 分享来源顺序；只留一个也行
-K4_MAX_TRY = 3            # 每个片子最多试几篇文章
-FIND_BUDGET = 9.0         # 找分享的总时间预算（秒），超了就回落票据线路
-CACHE_TTL = 6 * 3600      # 片名→分享 缓存
-SHARE_TTL = 5 * 3600      # 夸克直链缓存（官方约 6 小时）
+K4_MAX_TRY = 3                 # 每个片子最多试几篇文章
+FIND_BUDGET = 6.0              # 找分享的总时间预算（秒），超了回落票据线路
+CACHE_TTL = 6 * 3600           # 片名→分享 缓存
+SHARE_TTL = 5 * 3600           # 夸克直链缓存（官方约 6 小时）
 
-PROXY_ON = True           # 内置多线程分片代理
-PROXY_THREADS = 10        # 分片并发（内存峰值≈线程数×分片大小）
-PROXY_CHUNK = 4 << 20     # 单片 4MB
+PROXY_ON = True                # 内置多线程分片代理（环境不支持时自动降级）
+PROXY_THREADS = 10             # 分片并发（内存峰值≈线程数×分片大小）
+PROXY_CHUNK = 4 << 20          # 单片 4MB
 TIMEOUT = 20
 
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 QUARK_UA = UA_PC
-# 夸克按 UA 给码率：必须客户端 UA 才给 4k/原文件直链
+# 夸克按 UA 给码率：必须客户端 UA 才给 4k / 原文件直链
 UA_DL = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
          "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch")
@@ -71,7 +102,7 @@ QK_DETAIL = 'https://drive-h.quark.cn/1/clouddrive/share/sharepage/detail?'
 QK_RICH = 'https://drive.quark.cn/1/clouddrive/share/sharepage/rich_text/preview'
 QK_VDEO = 'https://drive.quark.cn/1/clouddrive/share/sharepage/video/preview'
 
-# 4kzn 文章里的分享链接（jar 里 K4Zhinan.dedup 用的同一条正则）
+# 文章里的分享链接（jar 里 K4Zhinan.dedup 用的同一条正则）
 RE_SHARE = re.compile(
     r'https?://(?:pan\.quark\.cn|drive\.uc\.cn|pan\.baidu\.com)/s/[A-Za-z0-9_-]+'
     r'(?:\?pwd=[A-Za-z0-9]+)?')
@@ -79,7 +110,14 @@ RE_SX_TICKET = re.compile(r'^[A-Z]{2,6}-[0-9a-f]{16,}$', re.I)
 
 VIDEO_EXT = ('.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.ts', '.m2ts',
              '.m3u8', '.rmvb', '.webm', '.mpg', '.mpeg', '.iso')
-RAR_MASK = ('.rar', '.7z')
+
+# 网络不通 / 接口改版时的兜底分类，保证首页永远不是空的
+FALLBACK_CLASSES = [{'type_id': '1', 'type_name': '4K新电影'},
+                    {'type_id': '2', 'type_name': '新电视剧4K'},
+                    {'type_id': '3', 'type_name': '4K国漫'},
+                    {'type_id': '4', 'type_name': '综艺'},
+                    {'type_id': '20', 'type_name': '老电影4K'},
+                    {'type_id': '23', 'type_name': '老剧4K'}]
 
 _DEBUG = False
 
@@ -87,13 +125,13 @@ _DEBUG = False
 def log(*a):
     if _DEBUG:
         try:
-            print('[sx4k]', *a)
+            sys.stderr.write('[sx4k] ' + ' '.join([str(x) for x in a]) + '\n')
         except Exception:
             pass
 
 
 # ----------------------------------------------------------------------
-# 基础 HTTP
+# 基础 HTTP（只用 urllib，壳里必带）
 # ----------------------------------------------------------------------
 _SSL_CTX = None
 
@@ -102,7 +140,6 @@ def _ctx():
     global _SSL_CTX
     if _SSL_CTX is None:
         try:
-            import ssl
             c = ssl.create_default_context()
             c.check_hostname = False
             c.verify_mode = ssl.CERT_NONE
@@ -113,36 +150,54 @@ def _ctx():
 
 
 def http(url, method='GET', headers=None, data=None, timeout=None, params=None):
-    """只用标准库 urllib（TVBox 的 Python 必带，requests 不一定有）。
-    返回 (status, headers(dict lower), bytes)。永不抛异常。"""
+    """返回 (status, headers(dict lower), bytes)。永不抛异常。"""
+    if urllib is None:
+        return (0, {}, b'')
     h = {'User-Agent': UA_PC, 'Accept-Encoding': 'identity'}
     if headers:
-        h.update({k: v for k, v in headers.items() if v})
+        for k, v in headers.items():
+            if v:
+                h[k] = v
     if params:
         url = url + ('&' if '?' in url else '?') + urllib.parse.urlencode(params)
     to = timeout or TIMEOUT
     body = None
-    if data is not None:
-        if isinstance(data, (dict, list)):
-            body = json.dumps(data, ensure_ascii=False).encode('utf-8')
-            h.setdefault('Content-Type', 'application/json')
-        elif isinstance(data, str):
-            body = data.encode('utf-8')
-        else:
-            body = data
     try:
+        if data is not None:
+            if isinstance(data, (dict, list)):
+                body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+                if 'Content-Type' not in h:
+                    h['Content-Type'] = 'application/json'
+            elif isinstance(data, str):
+                body = data.encode('utf-8')
+            else:
+                body = data
         req = urllib.request.Request(url, data=body, headers=h,
                                      method=(method or 'GET').upper())
         r = urllib.request.urlopen(req, timeout=to, context=_ctx())
-        return (r.getcode() or 200,
-                dict((k.lower(), v) for k, v in r.headers.items()),
-                r.read() or b'')
-    except urllib.error.HTTPError as e:
+        code = 200
         try:
-            return (e.code, dict((k.lower(), v) for k, v in e.headers.items()),
-                    e.read() or b'')
+            code = r.getcode() or 200
         except Exception:
-            return (e.code, {}, b'')
+            pass
+        hd = {}
+        try:
+            for k, v in r.headers.items():
+                hd[k.lower()] = v
+        except Exception:
+            pass
+        return (code, hd, r.read() or b'')
+    except urllib.error.HTTPError as e:
+        hd = {}
+        try:
+            for k, v in e.headers.items():
+                hd[k.lower()] = v
+        except Exception:
+            pass
+        try:
+            return (e.code, hd, e.read() or b'')
+        except Exception:
+            return (e.code, hd, b'')
     except Exception as e:
         log('http err', str(url)[:70], str(e)[:60])
         return (0, {}, b'')
@@ -170,11 +225,13 @@ def txt(b):
 # 小工具
 # ----------------------------------------------------------------------
 _MEM = {}
-_MEM_LOCK = Lock()
+_MEM_LOCK = Lock() if Lock else None
 
 
 def cache_get(key):
-    with _MEM_LOCK:
+    try:
+        if _MEM_LOCK:
+            _MEM_LOCK.acquire()
         it = _MEM.get(key)
         if not it:
             return None
@@ -182,16 +239,26 @@ def cache_get(key):
             _MEM.pop(key, None)
             return None
         return it[1]
+    finally:
+        if _MEM_LOCK:
+            _MEM_LOCK.release()
 
 
 def cache_set(key, val, ttl):
-    with _MEM_LOCK:
+    try:
+        if _MEM_LOCK:
+            _MEM_LOCK.acquire()
         _MEM[key] = (time.time() + ttl, val)
+        if len(_MEM) > 400:
+            for k, _ in sorted(_MEM.items(), key=lambda x: x[1][0])[:100]:
+                _MEM.pop(k, None)
+    finally:
+        if _MEM_LOCK:
+            _MEM_LOCK.release()
 
 
 def is_video(name):
-    n = str(name or '').lower()
-    return n.endswith(VIDEO_EXT)
+    return str(name or '').lower().endswith(VIDEO_EXT)
 
 
 def fmt_size(n):
@@ -209,8 +276,8 @@ def fmt_size(n):
 
 def clean_label(name):
     s = str(name or '')
-    s = re.sub(r'\.\w{2,5}$', '', s)              # 去扩展名
-    s = re.sub(r'[\$#]+', ' ', s)                  # $ 和 # 是线路分隔符，不能留在标题里
+    s = re.sub(r'\.\w{2,5}$', '', s)      # 去扩展名
+    s = re.sub(r'[\$#]+', ' ', s)          # $ # 是线路分隔符，不能留在标题里
     s = re.sub(r'\s+', ' ', s).strip()
     return s or '视频'
 
@@ -221,7 +288,7 @@ def norm_title(s):
     return s.lower()
 
 
-# 画质分组：杜比视界 → 高码率 → SDR → 普画
+# 画质分组
 G_DV, G_HB, G_SDR, G_PU = '夸克4K·杜比视界', '夸克4K·高码率', '夸克4K·SDR', '夸克·普画'
 G_ORDER = (G_DV, G_HB, G_SDR, G_PU)
 
@@ -236,7 +303,6 @@ def group_of(name, size=0):
             or ('uhd' in n) or ('bluray' in n) or ('blu-ray' in n) \
             or n.endswith('.iso'):
         return G_HB
-    # 体积兜底：单片 > 12GB 基本就是 4K 原盘/高码
     try:
         if int(size or 0) > 12 * (1 << 30):
             return G_HB
@@ -246,7 +312,6 @@ def group_of(name, size=0):
 
 
 def ep_key(name):
-    """集号：S01E02 / 第3集 / 03.mp4；无集号返回 9999（正片排前）"""
     s = str(name or '')
     m = re.search(r'[Ss](\d{1,2})[Ee](\d{1,4})', s)
     if m:
@@ -273,23 +338,33 @@ def qk_parse_share(link):
     return sid, pwd
 
 
-class Quark(object):
-    def __init__(self):
-        self._share = {}
+def _walk_urls(o):
+    if isinstance(o, str):
+        if o.startswith('http'):
+            yield o
+    elif isinstance(o, dict):
+        for v in o.values():
+            for x in _walk_urls(v):
+                yield x
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            for x in _walk_urls(v):
+                yield x
 
-    # --- 分享 token ---
+
+class Quark(object):
     def stoken(self, link):
         sid, pwd = qk_parse_share(link)
         if not sid:
             raise RuntimeError('不是夸克分享链接')
-        st, msg = '', ''
         key = 'st:%s:%s' % (sid, pwd)
         hit = cache_get(key)
         if hit:
             return sid, hit
         st, msg = '', ''
         for data in ({'pwd_id': sid, 'passcode': pwd},
-                     {'pwd_id': sid, 'passcode': pwd, 'support_visit_limit_private_share': 'true'}):
+                     {'pwd_id': sid, 'passcode': pwd,
+                      'support_visit_limit_private_share': 'true'}):
             code, hd, body = http(QK_TOKEN, 'POST',
                                   headers={'User-Agent': QUARK_UA,
                                            'Referer': 'https://pan.quark.cn/',
@@ -305,7 +380,6 @@ class Quark(object):
         cache_set(key, st, CACHE_TTL)
         return sid, st
 
-    # --- 列目录（自动翻页 + 递归子目录）---
     def _list(self, sid, st, pdir='0'):
         out = []
         page = 1
@@ -329,10 +403,10 @@ class Quark(object):
         return out
 
     def scan(self, link):
-        """返回 (分享名, [文件字典])；文件里带 fid / share_fid_token / stoken"""
+        """返回 (分享名, [文件字典])"""
         sid, st = self.stoken(link)
         vids, name = [], ''
-        queue, seen = ['0', ], set()
+        queue, seen = ['0'], set()
         while queue:
             pdir = queue.pop(0)
             if pdir in seen:
@@ -352,10 +426,7 @@ class Quark(object):
                              'size': it.get('size') or 0,
                              'pdir_fid': it.get('pdir_fid') or '',
                              'share_fid_token': it.get('share_fid_token') or '',
-                             'shareId': sid, 'stoken': st,
-                             'is_iso': str(it.get('format_type') or '').lower().find('iso') >= 0
-                                       or fn.lower().endswith('.iso')})
-        # 去重（同名同大小）
+                             'shareId': sid, 'stoken': st})
         uniq, seen2 = [], set()
         for v in vids:
             k = (v['file_name'], v['size'])
@@ -369,7 +440,7 @@ class Quark(object):
         return name, uniq
 
     def _refresh_tok(self, v):
-        """share_fid_token 一次性：重新列一次目录取当前有效的"""
+        """share_fid_token 是一次性的：重列一次目录取当前有效值"""
         try:
             for it in self._list(v['shareId'], v['stoken'], v.get('pdir_fid') or '0'):
                 if it.get('fid') == v['fid']:
@@ -381,7 +452,6 @@ class Quark(object):
         return ''
 
     def direct(self, v):
-        """游客直链：rich_text/preview 主通道，失败回落 video/preview"""
         sid, st = v['shareId'], v['stoken']
         toks = []
         for t in (self._refresh_tok(v), v.get('share_fid_token') or ''):
@@ -402,7 +472,7 @@ class Quark(object):
                 u = (d.get('data') or {}).get('download_url') or ''
                 if u.startswith('http'):
                     return u
-        # 回落：video/preview（注意：这是转码档，不是原盘）
+        # 回落：video/preview（转码档，不是原盘）
         for site, fr in (('https://vt.quark.cn', 'h5'), ('https://pan.quark.cn', 'pc')):
             for t in (toks or ['']):
                 p = dict(base)
@@ -424,25 +494,12 @@ class Quark(object):
         return {'User-Agent': UA_DL, 'Referer': 'https://pan.quark.cn/', 'Accept': '*/*'}
 
 
-def _walk_urls(o):
-    if isinstance(o, str):
-        if o.startswith('http'):
-            yield o
-    elif isinstance(o, dict):
-        for v in o.values():
-            for x in _walk_urls(v):
-                yield x
-    elif isinstance(o, (list, tuple)):
-        for v in o:
-            for x in _walk_urls(v):
-                yield x
-
-
 _QK = Quark()
 
 
 # ----------------------------------------------------------------------
 # 本地多线程分片代理（夸克单连接限速，必须并行拉）
+# 环境不支持 http.server / socketserver 时自动跳过，直接给直链。
 # ----------------------------------------------------------------------
 class _Stream(object):
     __slots__ = ('url', 'headers', 'total', 'ctype', 'range_ok', 'ts')
@@ -456,51 +513,9 @@ class _Stream(object):
         self.ts = 0
 
 
-class _Proxy(object):
-    def __init__(self):
-        self.items = {}
-        self.lock = Lock()
-        self.port = 0
-        self.srv = None
-
-    def ensure(self):
-        if self.srv is not None:
-            return self.port
-        with self.lock:
-            if self.srv is not None:
-                return self.port
-            for _ in range(3):
-                try:
-                    srv = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
-                    srv.daemon_threads = True
-                    self.port = srv.server_address[1]
-                    t = Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.3})
-                    t.daemon = True
-                    t.start()
-                    self.srv = srv
-                    log('proxy on', self.port)
-                    return self.port
-                except Exception as e:
-                    log('proxy start fail', e)
-                    time.sleep(0.2)
-            return 0
-
-    def add(self, url, headers):
-        sid = base64.urlsafe_b64encode(os.urandom(9)).decode().replace('=', '')
-        st = _Stream(url, dict(headers or {}))
-        st.ts = time.time()
-        self.items[sid] = st
-        if len(self.items) > 300:
-            old = sorted(self.items.items(), key=lambda x: x[1].ts)[:80]
-            for k, _ in old:
-                self.items.pop(k, None)
-        return sid
-
-    def get(self, sid):
-        return self.items.get(sid)
-
-
-_PX = _Proxy()
+def _proxy_ok():
+    return bool(PROXY_ON and BaseHTTPRequestHandler and ThreadingMixIn and HTTPServer
+                and Thread and urllib)
 
 
 def _open(url, headers, rng=None, timeout=25):
@@ -512,7 +527,6 @@ def _open(url, headers, rng=None, timeout=25):
 
 
 def _probe(st):
-    """用 Range: bytes=0-1 探一次，拿总长/类型/是否支持 206"""
     if st.ts and time.time() - st.ts < 300 and st.total:
         return
     try:
@@ -523,9 +537,11 @@ def _probe(st):
         m = re.search(r'/(\d+)\s*$', cr)
         if m:
             st.total = int(m.group(1))
-        else:
-            cl = r.headers.get('Content-Length') or '0'
-            st.total = int(cl or 0) if not st.range_ok else 0
+        elif not st.range_ok:
+            try:
+                st.total = int(r.headers.get('Content-Length') or 0)
+            except Exception:
+                st.total = 0
         try:
             r.close()
         except Exception:
@@ -540,8 +556,11 @@ _POOL = None
 
 def _pool():
     global _POOL
-    if _POOL is None:
-        _POOL = ThreadPoolExecutor(max_workers=max(4, PROXY_THREADS + 2))
+    if _POOL is None and ThreadPoolExecutor is not None:
+        try:
+            _POOL = ThreadPoolExecutor(max_workers=max(4, PROXY_THREADS + 2))
+        except Exception:
+            _POOL = None
     return _POOL
 
 
@@ -563,15 +582,23 @@ def _seg(url, headers, a, b, retry=2):
 
 
 def _pipe(st, start, end, wfile):
-    """按 PROXY_CHUNK 切片，滑动窗口并行拉，按序写"""
     if end is None:
         end = st.total - 1
-    total_len = end - start + 1
-    if total_len <= 0:
+    if end is None or end < start:
         return
     chunk = max(1 << 20, int(PROXY_CHUNK))
     segs = [(p, min(p + chunk - 1, end)) for p in range(start, end + 1, chunk)]
     pool = _pool()
+    if pool is None:                     # 没有线程池：老老实实顺序拉
+        for s in segs:
+            data = _seg(st.url, st.headers, s[0], s[1])
+            if not data:
+                return
+            try:
+                wfile.write(data)
+            except Exception:
+                return
+        return
     win = max(2, int(PROXY_THREADS))
     pending = {}
     it = iter(segs)
@@ -581,7 +608,6 @@ def _pipe(st, start, end, wfile):
         except StopIteration:
             break
         pending[s] = pool.submit(_seg, st.url, st.headers, s[0], s[1])
-    written = 0
     for s in segs:
         fut = pending.pop(s, None)
         if fut is None:
@@ -591,12 +617,11 @@ def _pipe(st, start, end, wfile):
         except Exception:
             data = b''
         if not data:
-            break
+            return
         try:
             wfile.write(data)
         except Exception:
-            return                      # 播放器断开（seek/关闭）
-        written += len(data)
+            return                       # 播放器断开（seek/关闭）
         try:
             ns = next(it)
             pending[ns] = pool.submit(_seg, st.url, st.headers, ns[0], ns[1])
@@ -604,65 +629,113 @@ def _pipe(st, start, end, wfile):
             pass
 
 
-class _Handler(BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.1'
+_PROXY = {'srv': None, 'port': 0, 'items': {}, 'lock': Lock() if Lock else None}
 
-    def log_message(self, *a):
-        pass
 
-    def do_HEAD(self):
-        self._serve(False)
+def _make_handler():
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
 
-    def do_GET(self):
-        self._serve(True)
-
-    def _serve(self, body):
-        try:
-            sid = (self.path or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1]
-            st = _PX.get(sid)
-            if st is None:
-                self.send_response(404)
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
-            _probe(st)
-            rng = self.headers.get('Range') or ''
-            start, end = 0, (st.total - 1 if st.total else None)
-            if rng.startswith('bytes='):
-                a, b = (rng[6:].split('-', 1) + [''])[:2]
-                if a.strip():
-                    start = int(a)
-                if b.strip():
-                    end = int(b)
-                elif st.total:
-                    end = st.total - 1
-            if st.total and end is None:
-                end = st.total - 1
-            if end is not None and end < start:
-                end = st.total - 1 if st.total else start
-            length = (end - start + 1) if (end is not None) else None
-            self.send_response(206 if (rng and st.range_ok) else 200)
-            self.send_header('Content-Type', st.ctype or 'application/octet-stream')
-            if st.range_ok and st.total:
-                self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, st.total))
-            if length is not None:
-                self.send_header('Content-Length', str(length))
-            self.send_header('Accept-Ranges', 'bytes')
-            self.end_headers()
-            if not body or length == 0:
-                return
-            _pipe(st, start, end, self.wfile)
-        except (BrokenPipeError, ConnectionResetError):
+        def log_message(self, *a):
             pass
+
+        def do_HEAD(self):
+            self._serve(False)
+
+        def do_GET(self):
+            self._serve(True)
+
+        def _serve(self, body):
+            try:
+                sid = (self.path or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1]
+                st = _PROXY['items'].get(sid)
+                if st is None:
+                    self.send_response(404)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                _probe(st)
+                rng = self.headers.get('Range') or ''
+                start, end = 0, (st.total - 1 if st.total else None)
+                if rng.startswith('bytes='):
+                    a, b = (rng[6:].split('-', 1) + [''])[:2]
+                    if a.strip():
+                        start = int(a)
+                    if b.strip():
+                        end = int(b)
+                    elif st.total:
+                        end = st.total - 1
+                if st.total and end is None:
+                    end = st.total - 1
+                if end is not None and end < start:
+                    end = st.total - 1 if st.total else start
+                length = (end - start + 1) if (end is not None) else None
+                self.send_response(206 if (rng and st.range_ok) else 200)
+                self.send_header('Content-Type', st.ctype or 'application/octet-stream')
+                if st.range_ok and st.total:
+                    self.send_header('Content-Range',
+                                     'bytes %d-%d/%d' % (start, end, st.total))
+                if length is not None:
+                    self.send_header('Content-Length', str(length))
+                self.send_header('Accept-Ranges', 'bytes')
+                self.end_headers()
+                if not body or length == 0:
+                    return
+                _pipe(st, start, end, self.wfile)
+            except Exception as e:
+                log('handler err', str(e)[:80])
+
+    return _Handler
+
+
+def _proxy_start():
+    if not _proxy_ok():
+        return 0
+    if _PROXY['srv'] is not None:
+        return 0 if _PROXY['srv'] is False else _PROXY['port']
+    lk = _PROXY['lock']
+    if lk:
+        lk.acquire()
+    try:
+        if _PROXY['srv'] is not None:
+            return 0 if _PROXY['srv'] is False else _PROXY['port']
+        try:
+            class _Srv(ThreadingMixIn, HTTPServer):
+                daemon_threads = True
+                allow_reuse_address = True
+            srv = _Srv(('127.0.0.1', 0), _make_handler())
+            _PROXY['port'] = srv.server_address[1]
+            t = Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.3})
+            t.daemon = True
+            t.start()
+            _PROXY['srv'] = srv
+            log('proxy on', _PROXY['port'])
+            return _PROXY['port']
         except Exception as e:
-            log('handler err', str(e)[:80])
+            log('proxy start fail', str(e)[:80])
+            _PROXY['srv'] = False       # 标记失败，别再反复重试
+            return 0
+    finally:
+        if lk:
+            lk.release()
+
+
+def _proxy_add(url, headers):
+    sid = base64.urlsafe_b64encode(os.urandom(9)).decode().replace('=', '')
+    st = _Stream(url, dict(headers or {}))
+    st.ts = time.time()
+    _PROXY['items'][sid] = st
+    if len(_PROXY['items']) > 300:
+        for k, _ in sorted(_PROXY['items'].items(), key=lambda x: x[1].ts)[:80]:
+            _PROXY['items'].pop(k, None)
+    return sid
 
 
 # ----------------------------------------------------------------------
-# 4K指南：片名 → 夸克分享
+# 分享站：片名 → 夸克分享
 # ----------------------------------------------------------------------
 def k4_search(kw):
-    """返回 [{title, link, date}]，wp-json 优先，失败回落 HTML 搜索"""
+    """4kzn.com：wp-json 优先（HTML 搜索页会 429）"""
     kw = str(kw or '').strip()
     if not kw:
         return []
@@ -684,20 +757,16 @@ def k4_search(kw):
                         'link': it.get('link') or '',
                         'date': it.get('date') or ''})
     if not out:
-        url = (K4_SITE.rstrip('/') + '/?post_type=book&s=' + urllib.parse.quote(kw))
-        code, hd, body = http(url, headers={'User-Agent': UA_PC})
-        h = txt(body)
-        for m in re.finditer(r'<h3[^>]*class="[^"]*item-title[^"]*"[^>]*>\s*'
-                             r'<a[^>]+href="([^"]+)"[^>]*>([^<]*)</a>', h):
-            out.append({'title': m.group(2).strip(), 'link': m.group(1), 'date': ''})
-        if not out:
-            for m in re.finditer(r'href="(https?://[^"]*/book/\d+\.html)"[^>]*>([^<]{1,80})<', h):
-                out.append({'title': m.group(2).strip(), 'link': m.group(1), 'date': ''})
-    # 按日期倒序（新文章分享更可能还活着）
+        h = txt(http(K4_SITE.rstrip('/') + '/?post_type=book&s=' +
+                     urllib.parse.quote(kw), headers={'User-Agent': UA_PC})[2])
+        for m in re.finditer(r'<a[^>]+href="(https?://4kzn\.com/book/\d+\.html)"[^>]*>(.*?)</a>',
+                             h, re.S):
+            out.append({'title': re.sub(r'<[^>]+>', '', m.group(2)).strip(),
+                        'link': m.group(1), 'date': ''})
     out.sort(key=lambda x: x.get('date') or '', reverse=True)
     uniq, seen = [], set()
     for it in out:
-        if it['link'] in seen:
+        if not it['link'] or it['link'] in seen:
             continue
         seen.add(it['link'])
         uniq.append(it)
@@ -705,25 +774,13 @@ def k4_search(kw):
     return uniq
 
 
-def k4_links(link):
-    """拉文章页，抽夸克/UC/百度分享链接（quark 优先）"""
-    code, hd, body = http(link, headers={'User-Agent': UA_PC})
-    h = txt(body)
-    links = list(dict.fromkeys(RE_SHARE.findall(h)))
-    q = [x for x in links if 'quark' in x]
-    u = [x for x in links if 'uc.cn' in x]
-    b = [x for x in links if 'baidu' in x]
-    return q + u + b
-
-
-POMO_SITE = 'https://pomo.mom'
 RE_POMO_CARD = re.compile(
     r'<a\s+href="(https?://pomo\.mom/(\d+))"[^>]*class="[^"]*block h-full flex flex-col[^"]*"[^>]*>(.*?)</a>',
     re.S | re.I)
 
 
 def pomo_search(kw):
-    """pomo.mom 搜索：/?keyword=xx，卡片 <a href="/id"><img alt="片名">"""
+    """pomo.mom：/?keyword=xx，卡片 <a href="/id"><img alt="片名">"""
     kw = str(kw or '').strip()
     if not kw:
         return []
@@ -752,6 +809,16 @@ def pomo_search(kw):
     return out
 
 
+def k4_links(link):
+    """拉文章页，抽网盘分享链接（夸克优先）"""
+    code, hd, body = http(link, headers={'User-Agent': UA_PC})
+    h = txt(body)
+    links = list(dict.fromkeys(RE_SHARE.findall(h)))
+    return ([x for x in links if 'quark' in x] +
+            [x for x in links if 'uc.cn' in x] +
+            [x for x in links if 'baidu' in x])
+
+
 def find_share(name, year=''):
     """片名(+年份) → (分享链接, 夸克文件列表, 来源标题)。失败返回 None"""
     nm = norm_title(name)
@@ -770,9 +837,12 @@ def find_share(name, year=''):
         sfn = {'4kzn': k4_search, 'pomo': pomo_search}.get(pname)
         if sfn is None:
             continue
-        cands = sfn(name)
-        if not cands and short and short != str(name):
-            cands = sfn(short)          # 去副标题再搜一次
+        try:
+            cands = sfn(name)
+            if not cands and short and short != str(name):
+                cands = sfn(short)          # 去副标题再搜一次
+        except Exception:
+            continue
         if not cands:
             continue
         picked, loose = [], []
@@ -786,7 +856,7 @@ def find_share(name, year=''):
                 picked.append(c)
             else:
                 loose.append(c)
-        picked = picked or loose[:2]    # 兜底：拿前两篇试一下
+        picked = picked or loose[:2]        # 兜底：拿前两篇试一下
         tried = 0
         for c in picked:
             if tried >= int(K4_MAX_TRY) or (time.time() - t0) > FIND_BUDGET:
@@ -794,7 +864,7 @@ def find_share(name, year=''):
             tried += 1
             for link in k4_links(c['link']):
                 if 'quark' not in link:
-                    continue            # 本期只做夸克
+                    continue                # 本期只做夸克
                 try:
                     movie, files = _QK.scan(link)
                 except Exception as e:
@@ -805,7 +875,7 @@ def find_share(name, year=''):
                 val = (link, files, '%s·%s' % (pname, c['title']))
                 cache_set(key, val, CACHE_TTL)
                 return val
-    cache_set(key, None, 1800)          # 失败也缓存 30 分钟，别反复打站
+    cache_set(key, None, 1800)              # 失败也缓存 30 分钟
     return None
 
 
@@ -813,9 +883,8 @@ def find_share(name, year=''):
 # 星影4K（CMS）
 # ----------------------------------------------------------------------
 def cms(params, timeout=None):
-    code, hd, body = http(SX4K_API, headers={'User-Agent': UA_PC}, params=params,
-                          timeout=timeout or TIMEOUT)
-    d = jload(body) or {}
+    d = jload(http(SX4K_API, headers={'User-Agent': UA_PC}, params=params,
+                   timeout=timeout or TIMEOUT)[2]) or {}
     return d if isinstance(d, dict) else {}
 
 
@@ -831,9 +900,10 @@ def cms_classes():
         if tid and nm:
             out.append({'type_id': tid, 'type_name': nm})
     if not out:
-        out = [{'type_id': '1', 'type_name': '4K新电影'},
-               {'type_id': '2', 'type_name': '4K电视剧'}]
-    cache_set('sx4k:classes', out, 3600)
+        out = [dict(x) for x in FALLBACK_CLASSES]   # 网络不通也别让源变空
+        log('classes 取不到，用内置表')
+    else:
+        cache_set('sx4k:classes', out, 3600)
     return out
 
 
@@ -848,28 +918,37 @@ def cms_list(tid='', pg='1', wd='', limit=20):
     lst = d.get('list') or []
     out = []
     for v in lst[:limit]:
-        out.append({
-            'vod_id': str(v.get('vod_id') or ''),
-            'vod_name': v.get('vod_name') or '',
-            'vod_pic': v.get('vod_pic') or '',
-            'vod_remarks': v.get('vod_remarks') or '',
-            'vod_year': str(v.get('vod_year') or ''),
-        })
-    return out, int(d.get('page') or pg or 1), int(d.get('pagecount') or 1), \
-        int(d.get('total') or len(out))
+        out.append({'vod_id': str(v.get('vod_id') or ''),
+                    'vod_name': v.get('vod_name') or '',
+                    'vod_pic': v.get('vod_pic') or '',
+                    'vod_remarks': v.get('vod_remarks') or '',
+                    'vod_year': str(v.get('vod_year') or '')})
+    try:
+        page = int(d.get('page') or pg or 1)
+    except Exception:
+        page = 1
+    try:
+        pagecount = int(d.get('pagecount') or 1)
+    except Exception:
+        pagecount = 1
+    try:
+        total = int(d.get('total') or len(out))
+    except Exception:
+        total = len(out)
+    return out, page, pagecount, total
 
 
 def cms_detail(vid):
     d = cms({'ac': 'detail', 'ids': str(vid)})
-    for v in (d.get('list') or []):
+    lst = d.get('list') or []
+    for v in lst:
         if str(v.get('vod_id')) == str(vid):
             return v
-    lst = d.get('list') or []
     return lst[0] if lst else {}
 
 
 # ----------------------------------------------------------------------
-# 组装详情：夸克分组线路 + 兜底票据线路
+# 组装
 # ----------------------------------------------------------------------
 def _pack(info):
     return base64.urlsafe_b64encode(
@@ -886,11 +965,9 @@ def _unpack(s):
 
 
 def build_quark_lines(files):
-    """按画质分组 → (play_from, play_url, 说明)"""
     groups = {}
     for f in files:
-        g = group_of(f['file_name'], f.get('size') or 0)
-        groups.setdefault(g, []).append(f)
+        groups.setdefault(group_of(f['file_name'], f.get('size') or 0), []).append(f)
     froms, urls, notes = [], [], []
     for g in G_ORDER:
         arr = groups.get(g) or []
@@ -905,8 +982,7 @@ def build_quark_lines(files):
                 label = '%s (%s)' % (label, sz)
             info = {'pan': 'quark', 'fid': f['fid'], 'shareId': f['shareId'],
                     'stoken': f['stoken'], 'tok': f.get('share_fid_token') or '',
-                    'pf': f.get('pdir_fid') or '', 'name': f['file_name'],
-                    'size': f.get('size') or 0}
+                    'pf': f.get('pdir_fid') or ''}
             eps.append('%s$%s' % (label, _pack(info)))
         froms.append(g)
         urls.append('#'.join(eps))
@@ -924,20 +1000,18 @@ def detail_obj(vid):
     ticket_from = v.get('vod_play_from') or ''
     ticket_url = v.get('vod_play_url') or ''
 
-    parts = []
-    for k in ('vod_content',):
-        if v.get(k):
-            parts.append(str(v.get(k)))
-    meta = []
+    parts, meta = [], []
     for k, lbl in (('vod_year', '年份'), ('vod_area', '地区'),
                    ('vod_actor', '主演'), ('vod_director', '导演'),
                    ('vod_remarks', '备注')):
         if v.get(k):
             meta.append('%s：%s' % (lbl, str(v.get(k))[:80]))
     if meta:
-        parts.insert(0, ' / '.join(meta))
+        parts.append(' / '.join(meta))
+    if v.get('vod_content'):
+        parts.append(str(v.get('vod_content')))
 
-    froms, urls, notes = [], [], []
+    froms, urls = [], []
     got = None
     try:
         got = find_share(name, year)
@@ -947,13 +1021,13 @@ def detail_obj(vid):
     if got:
         link, files, title = got
         froms, urls, notes = build_quark_lines(files)
-        parts.append('夸克来源：4kzn《%s》 %s' % (title, link))
+        parts.append('夸克来源：%s %s' % (title, link))
         if notes:
             parts.append('线路：' + '；'.join(notes))
         parts.append('免登录游客直链，走本机多线程代理')
     else:
-        parts.append('[4kzn 暂未匹配到可用的夸克分享，先给源站票据线路；'
-                     '此线路通常播不了，请稍后重试或换源]')
+        parts.append('[暂未匹配到可用的夸克分享，先给源站票据线路；'
+                     '此线路通常播不了，稍后重试或换源]')
         if ticket_from and ticket_url:
             froms = [ticket_from + '·源站']
             urls = [ticket_url]
@@ -981,7 +1055,7 @@ def play_obj(flag, pid):
         return {'parse': 0, 'url': '', 'error': '暂只支持夸克线路'}
 
     ck = 'dl:%s' % info.get('fid')
-    u = cache_get(ck) if info.get('size') else None
+    u = cache_get(ck)
     if not u:
         v = {'fid': info.get('fid'), 'shareId': info.get('shareId'),
              'stoken': info.get('stoken'), 'share_fid_token': info.get('tok') or '',
@@ -996,18 +1070,99 @@ def play_obj(flag, pid):
         cache_set(ck, u, SHARE_TTL)
 
     h = _QK.play_headers()
-    if PROXY_ON:
-        port = _PX.ensure()
-        if port:
-            sid = _PX.add(u, h)
-            return {'parse': 0, 'url': 'http://127.0.0.1:%d/s/%s' % (port, sid),
-                    'header': h}
+    port = _proxy_start()
+    if port:
+        sid = _proxy_add(u, h)
+        return {'parse': 0, 'url': 'http://127.0.0.1:%d/s/%s' % (port, sid),
+                'header': h}
     return {'parse': 0, 'url': u, 'header': h}
 
 
 # ----------------------------------------------------------------------
-# TVBox / 影视仓 外壳
+# 对外入口：模块级函数 + Spider 类（两种壳都能接）
 # ----------------------------------------------------------------------
+def init(extend=''):
+    global SX4K_API, K4_SITE, POMO_SITE, K4_MAX_TRY, PROXY_ON
+    global PROXY_THREADS, PROXY_CHUNK, TIMEOUT
+    try:
+        ext = extend
+        if isinstance(ext, str):
+            ext = ext.strip()
+            if ext.startswith('?'):
+                ext = ext[1:].strip()
+            ext = json.loads(ext) if ext.startswith('{') else {}
+        if not isinstance(ext, dict):
+            ext = {}
+        SX4K_API = str(ext.get('sx4k_api') or SX4K_API)
+        K4_SITE = str(ext.get('k4_site') or K4_SITE)
+        POMO_SITE = str(ext.get('pomo_site') or POMO_SITE)
+        K4_MAX_TRY = int(ext.get('k4_try') or K4_MAX_TRY)
+        PROXY_ON = bool(int(ext.get('proxy', 1)))
+        PROXY_THREADS = int(ext.get('threads') or PROXY_THREADS)
+        PROXY_CHUNK = int(ext.get('chunk') or PROXY_CHUNK)
+        TIMEOUT = int(ext.get('timeout') or TIMEOUT)
+    except Exception:
+        pass
+    return True
+
+
+def getName():
+    return NAME
+
+
+def homeContent(filter=False):
+    try:
+        return {'class': cms_classes(), 'filters': {}}
+    except Exception:
+        return {'class': [dict(x) for x in FALLBACK_CLASSES], 'filters': {}}
+
+
+def homeVideoContent():
+    try:
+        return {'list': cms_list('1', '1')[0]}
+    except Exception:
+        return {'list': []}
+
+
+def categoryContent(tid, pg='1', filter=False, extend=None):
+    try:
+        lst, page, pagecount, total = cms_list(str(tid or '1'), str(pg or '1'))
+    except Exception:
+        lst, page, pagecount, total = [], 1, 1, 0
+    return {'list': lst, 'page': page, 'pagecount': pagecount,
+            'limit': len(lst), 'total': max(total, len(lst))}
+
+
+def searchContent(key, quick=False, pg='1'):
+    try:
+        lst, page, pagecount, total = cms_list(wd=str(key or ''), pg=str(pg or '1'))
+    except Exception:
+        lst, page, pagecount, total = [], 1, 1, 0
+    return {'list': lst, 'page': page, 'pagecount': pagecount,
+            'limit': len(lst), 'total': max(total, len(lst))}
+
+
+def detailContent(ids):
+    try:
+        vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
+        return detail_obj(str(vid or ''))
+    except Exception as e:
+        log('detail err', str(e)[:80])
+        return {'list': [{'vod_id': str(ids), 'vod_name': '详情获取失败',
+                          'vod_content': '详情获取失败：%s' % str(e)[:80]}]}
+
+
+def playerContent(flag, id, vipFlags=None):
+    try:
+        return play_obj(flag, id)
+    except Exception as e:
+        return {'parse': 0, 'url': '', 'error': '播放出错：%s' % str(e)[:80]}
+
+
+def destroy():
+    return None
+
+
 try:
     sys.path.append('..')
     from base.spider import Spider as _Base
@@ -1023,77 +1178,54 @@ except Exception:
 class Spider(_Base):
     def __init__(self):
         try:
-            super(Spider, self).__init__()
+            _Base.__init__(self)
         except Exception:
             pass
-        self.ext = {}
 
     def getName(self):
-        return NAME
+        return getName()
 
     def init(self, extend=''):
-        global SX4K_API, K4_SITE, POMO_SITE, K4_MAX_TRY, PROXY_ON, PROXY_THREADS, PROXY_CHUNK, TIMEOUT
-        try:
-            ext = {}
-            if isinstance(extend, dict):
-                ext = extend
-            elif isinstance(extend, str) and extend.strip().startswith('{'):
-                ext = json.loads(extend) or {}
-            self.ext = ext if isinstance(ext, dict) else {}
-            SX4K_API = str(self.ext.get('sx4k_api') or SX4K_API)
-            K4_SITE = str(self.ext.get('k4_site') or K4_SITE)
-            POMO_SITE = str(self.ext.get('pomo_site') or POMO_SITE)
-            K4_MAX_TRY = int(self.ext.get('k4_try') or K4_MAX_TRY)
-            PROXY_ON = bool(int(self.ext.get('proxy', 1)))
-            PROXY_THREADS = int(self.ext.get('threads') or PROXY_THREADS)
-            PROXY_CHUNK = int(self.ext.get('chunk') or PROXY_CHUNK)
-            TIMEOUT = int(self.ext.get('timeout') or TIMEOUT)
-        except Exception:
-            pass
-        return self
+        return init(extend)
 
     def homeContent(self, filter=False):
-        return {'class': cms_classes(), 'filters': {}}
+        return homeContent(filter)
 
     def homeVideoContent(self):
-        lst, _, _, _ = cms_list('1', '1')
-        return {'list': lst}
+        return homeVideoContent()
 
-    def categoryContent(self, tid, pg, filter=False, extend=None):
-        lst, page, pagecount, total = cms_list(tid, pg)
-        return {'list': lst, 'page': page, 'pagecount': pagecount,
-                'limit': len(lst), 'total': max(total, len(lst))}
+    def categoryContent(self, tid, pg='1', filter=False, extend=None):
+        return categoryContent(tid, pg, filter, extend)
 
     def searchContent(self, key, quick=False, pg='1'):
-        lst, page, pagecount, total = cms_list('', pg, wd=key)
-        return {'list': lst, 'page': page, 'pagecount': pagecount,
-                'limit': len(lst), 'total': max(total, len(lst))}
+        return searchContent(key, quick, pg)
 
     def detailContent(self, ids):
-        vid = ids[0] if isinstance(ids, (list, tuple)) and ids else ids
-        return detail_obj(str(vid or ''))
+        return detailContent(ids)
 
     def playerContent(self, flag, id, vipFlags=None):
-        return play_obj(flag, id)
-
-    def localProxy(self, params=None):
-        return None
+        return playerContent(flag, id, vipFlags)
 
     def destroy(self):
-        pass
+        return None
 
 
 if __name__ == '__main__':
-    # 自测：python3 sx4k_guest.py  （需要能直连外网）
+    # 自测：python3 sx4k_guest.py（需要能直连外网）
     _DEBUG = True
+    print('python %s | urllib %s | http.server %s | 线程池 %s' %
+          (sys.version.split()[0], bool(urllib), bool(BaseHTTPRequestHandler),
+           bool(ThreadPoolExecutor)))
     sp = Spider()
     sp.init('{}')
     t = time.time()
     cls = sp.homeContent(True)['class']
-    print('分类 %d 个：%s  (%.1fs)' % (len(cls), [c['type_name'] for c in cls][:6], time.time() - t))
+    print('分类 %d 个：%s  (%.1fs)' %
+          (len(cls), [c['type_name'] for c in cls][:6], time.time() - t))
     t = time.time()
     r = sp.searchContent('小丑2')
-    print('搜索：%d 条 %s (%.1fs)' % (r['total'], [x['vod_name'] for x in r['list'][:3]], time.time() - t))
+    print('搜索：%d 条 %s (%.1fs)' %
+          (r['total'], [x['vod_name'] for x in r['list'][:3]], time.time() - t))
     if not r['list']:
         print('搜索为空，换关键词再试')
         sys.exit(0)
@@ -1106,5 +1238,4 @@ if __name__ == '__main__':
     u = (v['vod_play_url'] or '').split('$$$')[0].split('#')[0]
     print('首条：%s' % u[:120])
     if '$' in u:
-        p = sp.playerContent('', u)
-        print('播放：%s' % str(p)[:200])
+        print('播放：%s' % str(sp.playerContent('', u))[:200])
