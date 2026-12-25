@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v2.3
+# sx4k_guest.py   v2.4
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) VERSION = '2.3'
-#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.3】。
+#   (1) 本注释标题行        (2) VERSION = '2.4'
+#   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v2.4】。
+# ----------------------------------------------------------------------
+# v2.4 改动（有画面了但卡顿 → 卡的原因量出来了，是「走错通道」+「游客限速」）：
+#   1) 关掉 -DIRECT。实测夸克对「直连单连接」只给 ~100KB/s，用户看到的
+#      115K/s 就是它；同一条链走本机代理能到 2.8~3.0MB/s，快 25 倍。
+#   2) 实测夸克免登录通道总量封顶约 2MB/s(16Mbps)，并发加到 16 也还是 2MB/s，
+#      所以并发定 4（已打满）、分片定 1MB（首片 0.5s 出画面，4MB 要等 2s）。
+#      实测结果：1MB×4 连续读 2.83~2.95MB/s ≈ 23Mbps。
+#   3) 自检取样 8MB→12MB、判据放宽（实测是下限，实际播放更顺），
+#      并在结果里标出「免登录通道总量封顶约 16Mbps」。
 # ----------------------------------------------------------------------
 # v2.3 改动（P1-P7 能播、真片不能播 → 把「播不了」的原因量化到你这台设备上）：
 #   1) 详情页自检升级：通过本地代理真读 8MB，打印「本机实测 X MB/s ≈ Y Mbps」，
@@ -130,7 +139,7 @@ import json
 import time
 import base64
 
-VERSION = '2.3'
+VERSION = '2.4'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -147,8 +156,8 @@ CACHE_TTL = 6 * 3600           # 片名→分享 缓存
 SHARE_TTL = 3 * 3600           # 夸克直链缓存（官方约 6 小时，留足安全余量）
 
 PROXY_ON = True                # 多线程分片代理（环境不支持自动降级）
-PROXY_THREADS = 8             # 分片并发（内存峰值≈线程数×分片大小）
-PROXY_CHUNK = 4 << 20          # 单片 4MB（实测 16MB 取样：4MB×8=3.36MB/s，1MB×8 只有 2.27）
+PROXY_THREADS = 4              # 夸克游客通道总量封顶~2MB/s，4 并发已打满，再加只是排队
+PROXY_CHUNK = 1 << 20          # 单片 1MB：首片只等 0.5s 就出画面（4MB 要等 2s）
 TIMEOUT = 20
 
 # —— 播放链路硬时限（v1.4 新增）——
@@ -156,13 +165,13 @@ TIMEOUT = 20
 PLAY_BUDGET = 8.0              # 整个 playerContent 的墙钟上限（秒）
 PLAY_REQ_TIMEOUT = 6.0         # 播放阶段单次 HTTP 上限（秒）
 PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉让播放器首帧快
-DIRECT_LINE = 1                # 每组第一条额外给一条 -DIRECT 线（走 playerContent，给真链）
+DIRECT_LINE = 0                # -DIRECT 默认关：实测夸克对直连单连接只给~100KB/s，比代理慢10倍
 RAW_LINE = 1                   # 每组第一条额外给一条 -RAWLINK 线（真链直接写进 vod_play_url）
 RAW_BUDGET = 4.0               # 详情页取直链填 RAW 线的总预算（秒），超了就不填
 ALLOW_PREVIEW = 0              # 是否允许回落到「转码档」：0 只给原盘 4K（推荐），1 允许低画质兜底
 SAFE_LINE = 0                  # -SAFE 线（夸克转码档）：实测 video/preview 已 404 下线，默认关
 DIAG = 2                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
-DIAG_BUDGET = 5.0              # 自检本身的墙钟上限（秒）
+DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
 
 # —— v1.6：分辨「壳能不能播这个源」的二分探针 ——
 PROBE_LINES = 1                # 详情页末尾附一组「▷ 播放探针」，两条公网测试线路
@@ -1424,8 +1433,8 @@ def _diag(files):
             return '｜'.join(out)
         sid = _proxy_add_st(st, os.path.splitext(f0['file_name'])[1] or '')
         pu = 'http://%s:%d/s/%s' % (PLAY_HOST, port, sid)
-        budget = max(3.0, min(DIAG_BUDGET, 5.0) - (time.time() - t0))
-        need = 8 << 20           # 取 8MB 有代表性又不拖太久（4MB 只够一个分片，测不出并发）
+        budget = max(3.0, min(DIAG_BUDGET, 6.0) - (time.time() - t0))
+        need = 12 << 20          # 取 12MB：足够体现并发吞吐，又不至于把详情页拖太久
         _u = _urq()[0]
         if _u is None:
             return '｜'.join(out + ['无 urllib，测不了速'])
@@ -1453,7 +1462,7 @@ def _diag(files):
         if not got:
             out.append('代理试读 0 字节 ✗（真链过期或夸克拒绝）')
             return '｜'.join(out)
-        out.append('本机实测 %.2fMB/s≈%.0fMbps（%dKB/%.1fs）'
+        out.append('本机实测 %.2fMB/s≈%.0fMbps（%dKB/%.1fs；免登录通道总量封顶约16Mbps）'
                    % (mbs, mbs * 8, len(got) // 1024, sec))
         # 和片源码率对照，直接给「能不能播」的结论
         sz = int(f0.get('size') or 0)
@@ -1461,9 +1470,9 @@ def _diag(files):
         if mb:
             have = mbs * 8
             ratio = mb / max(0.1, have)
-            if ratio <= 0.85:
+            if ratio <= 0.9:
                 out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 够播 ✓' % (mb, have))
-            elif ratio <= 1.15:
+            elif ratio <= 1.3:
                 out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 勉强（会频繁缓冲）' % (mb, have))
             else:
                 out.append('本片约 %.0fMbps vs 实测 %.0fMbps → 不够，差 %.1f 倍 ✗'
