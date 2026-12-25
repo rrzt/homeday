@@ -34,7 +34,7 @@ import json
 import time
 import base64
 
-VERSION = '1.3'
+VERSION = '1.4'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -55,6 +55,12 @@ PROXY_THREADS = 10             # 分片并发（内存峰值≈线程数×分片
 PROXY_CHUNK = 4 << 20          # 单片 4MB
 TIMEOUT = 20
 
+# —— 播放链路硬时限（v1.4 新增）——
+# playerContent 必须在 PLAY_BUDGET 内返回，否则壳会一直停在「正在获取播放信息」
+PLAY_BUDGET = 8.0              # 整个 playerContent 的墙钟上限（秒）
+PLAY_REQ_TIMEOUT = 6.0         # 播放阶段单次 HTTP 上限（秒）
+PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉让播放器首帧快
+
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 QUARK_UA = UA_PC
@@ -66,7 +72,10 @@ UA_DL = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 QK_TOKEN = ('https://drive-h.quark.cn/1/clouddrive/share/sharepage/token'
             '?pr=ucpro&fr=pc&uc_param_str=')
 QK_DETAIL = 'https://drive-h.quark.cn/1/clouddrive/share/sharepage/detail?'
-QK_RICH = 'https://drive.quark.cn/1/clouddrive/share/sharepage/rich_text/preview'
+# 直链两个域族：主域慢/不通时换 -h 域（目录接口本来就走的 -h，连通性通常更好）
+QK_RICH_HOSTS = ('https://drive.quark.cn', 'https://drive-h.quark.cn')
+QK_RICH_PATH = '/1/clouddrive/share/sharepage/rich_text/preview'
+QK_RICH = QK_RICH_HOSTS[0] + QK_RICH_PATH
 QK_VDEO = 'https://drive.quark.cn/1/clouddrive/share/sharepage/video/preview'
 
 RE_SHARE = re.compile(
@@ -174,6 +183,15 @@ def _quote(s):
 # 基础 HTTP
 # ----------------------------------------------------------------------
 _SSL_CTX = [None, False]
+# 墙钟预算：>0 表示当前处在「必须限时返回」的调用里（播放阶段）
+_DL = [0.0]
+
+
+def _remain():
+    """剩余预算秒数；不在限时调用里返回 None"""
+    if _DL[0] <= 0:
+        return None
+    return _DL[0] - time.time()
 
 
 def _ctx():
@@ -207,6 +225,14 @@ def http(url, method='GET', headers=None, data=None, timeout=None, params=None):
     if params:
         url = url + ('&' if '?' in url else '?') + _uq(params)
     to = timeout or TIMEOUT
+    rm = _remain()
+    if rm is not None:                     # 播放阶段：单次请求不许超过剩余预算
+        if rm <= 0.8:
+            return (0, {}, b'')
+        to = min(to, rm)
+        if PLAY_REQ_TIMEOUT:
+            to = min(to, PLAY_REQ_TIMEOUT)
+        to = max(1.0, to)
     body = None
     try:
         if data is not None:
@@ -503,21 +529,31 @@ class Quark(object):
         return name, uniq
 
     def _refresh_tok(self, v):
-        """share_fid_token 是一次性的：重列一次目录取当前有效值"""
+        """share_fid_token 是一次性的：重列一次目录取当前有效值（结果缓存 10 分钟）"""
+        key = 'tk:%s' % v['fid']
+        hit = cache_get(key)
+        if hit is not None:
+            return hit
         try:
             for it in self._list(v['shareId'], v['stoken'], v.get('pdir_fid') or '0'):
                 if it.get('fid') == v['fid']:
                     t = it.get('share_fid_token') or ''
                     if t:
+                        cache_set(key, t, 600)
                         return t
         except BaseException:
             pass
         return ''
 
+    def _want_time(self):
+        """播放阶段：剩余时间还够不够再发一次请求（每次请求本身会被 http() 裁到预算内）"""
+        rm = _remain()
+        return rm is None or rm > 1.0
+
     def direct(self, v):
         sid, st = v['shareId'], v['stoken']
         toks = []
-        for t in (self._refresh_tok(v), v.get('share_fid_token') or ''):
+        for t in (v.get('share_fid_token') or '', self._refresh_tok(v)):
             if t and t not in toks:
                 toks.append(t)
         h = {'User-Agent': UA_PC,
@@ -526,31 +562,36 @@ class Quark(object):
              'x-clouddrive-st': 'null'}
         base = {'fid': v['fid'], 'fr': 'h5', 'pr': 'ucpro',
                 'pwd_id': sid, 'stoken': st}
-        for t in (toks or ['']):
+        # 1) rich_text：主域先试；主域不通换 -h 域（各域只试第一个 token，控制总次数）
+        t0 = toks[0] if toks else ''
+        for host in QK_RICH_HOSTS:
+            if not self._want_time():
+                return ''
             p = dict(base)
-            p['fid_token'] = t
-            code, hd, body = http(QK_RICH + '?' + _uq(p), headers=h)
+            p['fid_token'] = t0
+            code, hd, body = http(host + QK_RICH_PATH + '?' + _uq(p), headers=h)
             d = jload(body) or {}
             if d.get('code') == 0:
                 u = (d.get('data') or {}).get('download_url') or ''
                 if u.startswith('http'):
                     return u
-        # 回落：video/preview（转码档，不是原盘）
+        # 2) 回落：video/preview（转码档，不是原盘）；最多两次
         for site, fr in (('https://vt.quark.cn', 'h5'), ('https://pan.quark.cn', 'pc')):
-            for t in (toks or ['']):
-                p = dict(base)
-                p['fid_token'] = t
-                p['fr'] = fr
-                p['resolution'] = 'low,normal,high,super,2k,4k'
-                p['supports'] = 'fmp4,m3u8,dolby_vision'
-                hh = dict(h)
-                hh['Referer'] = site + '/'
-                hh['Origin'] = site
-                code, hd, body = http(QK_VDEO + '?' + _uq(p), headers=hh)
-                d = jload(body) or {}
-                for u in _walk_urls(d.get('data') or {}):
-                    if 'quark.cn' in u:
-                        return u
+            if not self._want_time():
+                return ''
+            p = dict(base)
+            p['fid_token'] = t0
+            p['fr'] = fr
+            p['resolution'] = 'low,normal,high,super,2k,4k'
+            p['supports'] = 'fmp4,m3u8,dolby_vision'
+            hh = dict(h)
+            hh['Referer'] = site + '/'
+            hh['Origin'] = site
+            code, hd, body = http(QK_VDEO + '?' + _uq(p), headers=hh)
+            d = jload(body) or {}
+            for u in _walk_urls(d.get('data') or {}):
+                if 'quark.cn' in u:
+                    return u
         return ''
 
     def play_headers(self):
@@ -590,18 +631,19 @@ def _open(url, headers, rng=None, timeout=25):
     return rq.urlopen(req, timeout=timeout, context=_ctx())
 
 
-def _probe(st):
+def _probe(st, timeout=None):
+    """探测直链大小/类型。0-0 比 0-1 更通用；部分节点不支持 Range 时退回 200。"""
     if st.ts and time.time() - st.ts < 300 and st.total:
         return
     try:
-        r = _open(st.url, st.headers, 'bytes=0-1')
+        r = _open(st.url, st.headers, 'bytes=0-0', timeout=timeout or PROBE_TIMEOUT)
         st.range_ok = (r.getcode() == 206)
         st.ctype = r.headers.get('Content-Type') or ''
         cr = r.headers.get('Content-Range') or ''
         m = re.search(r'/(\d+)\s*$', cr)
         if m:
             st.total = int(m.group(1))
-        elif not st.range_ok:
+        else:
             try:
                 st.total = int(r.headers.get('Content-Length') or 0)
             except BaseException:
@@ -652,6 +694,8 @@ def _pipe(st, start, end, wfile):
         end = st.total - 1
     if end is None or end < start:
         return
+    if start > 0 and not st.range_ok:
+        return                            # 源不支持 Range，seek 无解，宁可断开也别给错位数据
     chunk = max(1 << 20, int(PROXY_CHUNK))
     segs = [(p, min(p + chunk - 1, end)) for p in range(start, end + 1, chunk)]
     pool = _pool()
@@ -749,6 +793,9 @@ def _make_handler():
                 if length is not None:
                     self.send_header('Content-Length', str(length))
                 self.send_header('Accept-Ranges', 'bytes')
+                # 每请求一条连接：大小未知时也不会让播放器等在 keep-alive 上干耗
+                self.send_header('Connection', 'close')
+                self.close_connection = True
                 self.end_headers()
                 if not body or length == 0:
                     return
@@ -1136,6 +1183,17 @@ def play_obj(flag, pid):
     if info.get('pan') != 'quark':
         return {'parse': 0, 'url': '', 'error': '暂只支持夸克线路'}
 
+    # v1.4：整个播放链路限时，绝不让壳停在「正在获取播放信息」
+    _DL[0] = time.time() + max(3.0, float(PLAY_BUDGET or 8))
+    try:
+        return _play_core(info)
+    except BaseException as e:
+        return {'parse': 0, 'url': '', 'error': '播放异常：%s' % str(e)[:80]}
+    finally:
+        _DL[0] = 0.0
+
+
+def _play_core(info):
     ck = 'dl:%s' % info.get('fid')
     u = cache_get(ck)
     if not u:
@@ -1145,16 +1203,22 @@ def play_obj(flag, pid):
         try:
             u = _QK.direct(v)
         except BaseException as e:
-            return {'parse': 0, 'url': '', 'error': '取直链失败：%s' % str(e)[:80]}
+            return {'parse': 0, 'url': '', 'error': '取直链失败：%s' % str(e)[:70]}
         if not u:
-            return {'parse': 0, 'url': '',
-                    'error': '夸克免登直链为空（分享可能被限流/失效），稍后重试'}
+            rm = _remain()
+            why = '取直链超时（网络到夸克不通或被限流）' if (rm is not None and rm <= 1.2) \
+                else '夸克免登直链为空（分享失效/被限流）'
+            return {'parse': 0, 'url': '', 'error': why + '，稍后重试或换其它源'}
         cache_set(ck, u, SHARE_TTL)
 
     h = _QK.play_headers()
     port = _proxy_start()
     if port:
         sid = _proxy_add(u, h)
+        try:
+            _probe(_PROXY['items'].get(sid), timeout=min(PROBE_TIMEOUT, max(1.5, _remain() or 4)))
+        except BaseException:
+            pass
         return {'parse': 0, 'url': 'http://127.0.0.1:%d/s/%s' % (port, sid),
                 'header': h}
     return {'parse': 0, 'url': u, 'header': h}
@@ -1165,7 +1229,7 @@ def play_obj(flag, pid):
 # ----------------------------------------------------------------------
 def init(extend=''):
     global SX4K_API, K4_SITE, POMO_SITE, K4_MAX_TRY, PROXY_ON
-    global PROXY_THREADS, PROXY_CHUNK, TIMEOUT
+    global PROXY_THREADS, PROXY_CHUNK, TIMEOUT, PLAY_BUDGET, PLAY_REQ_TIMEOUT
     try:
         ext = extend
         if isinstance(ext, str):
@@ -1183,6 +1247,8 @@ def init(extend=''):
         PROXY_THREADS = int(ext.get('threads') or PROXY_THREADS)
         PROXY_CHUNK = int(ext.get('chunk') or PROXY_CHUNK)
         TIMEOUT = int(ext.get('timeout') or TIMEOUT)
+        PLAY_BUDGET = float(ext.get('play_budget') or PLAY_BUDGET)
+        PLAY_REQ_TIMEOUT = float(ext.get('play_timeout') or PLAY_REQ_TIMEOUT)
     except BaseException:
         pass
     return True
