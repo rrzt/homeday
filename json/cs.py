@@ -1,11 +1,19 @@
 # -*- coding: utf-8 -*-
 # ======================================================================
-# sx4k_guest.py   v1.4
+# sx4k_guest.py   v1.5
 # 星影4K（sx4k CMS）× 网盘分享站（4kzn.com / pomo.mom）· 免登录取 4K / 高码率
 # ----------------------------------------------------------------------
 # 版本号有两个地方，改一处必须同步另一处：
-#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.4'
+#   (1) 本注释标题行        (2) 下面第 60 行左右的 VERSION = '1.5'
 #   运行时以 VERSION 为准，详情页内容首行会打印【sx4k_guest v1.4】。
+# ----------------------------------------------------------------------
+# v1.5 改动（修「能出详情/线路但播不了」）：
+#   1) 每组第一条额外给一条「·直连」线路：不经本机代理，直接把夸克真链交给
+#      播放器（带 UA/Referer）。代理没起来、或壳连不上 127.0.0.1 时用它兜底。
+#   2) 详情页内容里打一行【自检】：直链几秒拿到、代理端口有没有起来
+#      （DIAG=2 时再真读 4MB 测速）。播不了时截详情页就能看出断在哪一环。
+#   3) 新增开关：DIRECT_LINE / DIAG / DIAG_BUDGET，ext 可覆盖
+#      {"direct_line":1,"diag":1}。
 # ----------------------------------------------------------------------
 # v1.4 改动（修「能出线路但点播放一直转圈」）：
 #   1) 播放全链路限时：PLAY_BUDGET=8 秒。playerContent 里每一次 HTTP 请求
@@ -50,7 +58,7 @@ import json
 import time
 import base64
 
-VERSION = '1.4'
+VERSION = '1.5'
 NAME = 'SX4K-游客版'
 
 # ----------------------------------------------------------------------
@@ -76,6 +84,9 @@ TIMEOUT = 20
 PLAY_BUDGET = 8.0              # 整个 playerContent 的墙钟上限（秒）
 PLAY_REQ_TIMEOUT = 6.0         # 播放阶段单次 HTTP 上限（秒）
 PROBE_TIMEOUT = 4.0            # 直链预探测上限（秒），提前做掉让播放器首帧快
+DIRECT_LINE = 1                # 每组第一条额外给一条「·直连」线（不走本机代理）
+DIAG = 1                       # 详情页打印播放链路自检：0 关 / 1 直链+代理 / 2 再拉 4MB 测速
+DIAG_BUDGET = 6.0              # 自检本身的墙钟上限（秒）
 
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -1109,6 +1120,12 @@ def _unpack(s):
         return {}
 
 
+def _mk_info(f, mode):
+    return {'pan': 'quark', 'fid': f['fid'], 'shareId': f['shareId'],
+            'stoken': f['stoken'], 'tok': f.get('share_fid_token') or '',
+            'pf': f.get('pdir_fid') or '', 'm': mode}
+
+
 def build_quark_lines(files):
     groups = {}
     for f in files:
@@ -1120,19 +1137,65 @@ def build_quark_lines(files):
             continue
         arr.sort(key=lambda x: (-int(x.get('size') or 0), ep_key(x['file_name'])))
         eps = []
-        for f in arr:
+        for i, f in enumerate(arr):
             sz = fmt_size(f.get('size'))
             label = clean_label(f['file_name'])
             if sz:
                 label = '%s (%s)' % (label, sz)
-            info = {'pan': 'quark', 'fid': f['fid'], 'shareId': f['shareId'],
-                    'stoken': f['stoken'], 'tok': f.get('share_fid_token') or '',
-                    'pf': f.get('pdir_fid') or ''}
-            eps.append('%s$%s' % (label, _pack(info)))
+            eps.append('%s$%s' % (label, _pack(_mk_info(f, 'p'))))
+            # 每组第一条额外给一条「直连」线：不经本机代理，直接把夸克真链交给
+            # 播放器兜底——代理起不来、或壳连不上 127.0.0.1 时靠它
+            if DIRECT_LINE and i == 0:
+                eps.append('%s·直连$%s' % (label, _pack(_mk_info(f, 'd'))))
         froms.append(g)
         urls.append('#'.join(eps))
         notes.append('%s：%d 个文件' % (g, len(arr)))
     return froms, urls, notes
+
+
+def _diag(files):
+    """详情页里的播放链路自检：直链能不能取到、代理能不能起来、能不能真读出字节。
+    这三行是给「能出线路但播不了」定位用的，用户截详情页就能看出断在哪一环。"""
+    if not DIAG or not files:
+        return ''
+    f0 = files[0]
+    t0 = time.time()
+    ck = 'dl:%s' % f0['fid']
+    u = cache_get(ck)
+    if not u:
+        u = _QK.direct({'fid': f0['fid'], 'shareId': f0['shareId'],
+                        'stoken': f0['stoken'],
+                        'share_fid_token': f0.get('share_fid_token') or '',
+                        'pdir_fid': f0.get('pdir_fid') or ''})
+        if u:
+            cache_set(ck, u, SHARE_TTL)
+    dt = time.time() - t0
+    port = 0
+    try:
+        port = _proxy_start()
+    except BaseException:
+        port = 0
+    out = []
+    if u:
+        out.append('[自检] 直链 %.1fs 拿到 ✓' % dt)
+    else:
+        out.append('[自检] 直链 %.1fs 为空 ✗（网盘限流/分享失效）' % dt)
+    out.append('代理%s' % ((':%d 已就绪' % port) if port else '未启动（只能给直连，速度可能不够）'))
+    if u and int(DIAG) >= 2 and time.time() - t0 < DIAG_BUDGET:
+        try:
+            h = _QK.play_headers()
+            r = _open(u, h, 'bytes=0-4194303', timeout=max(2.0, DIAG_BUDGET - (time.time() - t0)))
+            data = r.read()
+            try:
+                r.close()
+            except BaseException:
+                pass
+            sp = (len(data) / 1048576.0) / max(0.2, time.time() - t0)
+            out.append('试读 %s @ %.1fMB/s %s' % (fmt_size(len(data)), sp,
+                                               '✓' if data else '✗'))
+        except BaseException as e:
+            out.append('试读失败 %s' % str(e)[:40])
+    return '｜'.join(out)
 
 
 def detail_obj(vid):
@@ -1170,7 +1233,13 @@ def detail_obj(vid):
         parts.append('夸克来源：%s %s' % (title, link))
         if notes:
             parts.append('线路：' + '；'.join(notes))
-        parts.append('免登录游客直链，走本机多线程代理')
+        parts.append('免登录游客直链，走本机多线程代理；每组第一条另有「·直连」线可试')
+        try:
+            dg = _diag(files)
+            if dg:
+                parts.append(dg)
+        except BaseException:
+            pass
     else:
         parts.append('[暂未匹配到可用的夸克分享，先给源站票据线路；'
                      '此线路通常播不了，稍后重试或换源]')
@@ -1229,6 +1298,8 @@ def _play_core(info):
         cache_set(ck, u, SHARE_TTL)
 
     h = _QK.play_headers()
+    if str(info.get('m') or 'p') == 'd':        # 「·直连」线：不经代理，直接给夸克真链
+        return {'parse': 0, 'url': u, 'header': h}
     port = _proxy_start()
     if port:
         sid = _proxy_add(u, h)
