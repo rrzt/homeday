@@ -94,6 +94,86 @@
       "quickSearch": 0,
       "ext": "http://127.0.0.1:9978/file/tvbox/token.txt+4k|auto|fhd"
     },
+                    {
+      "key": "cs",
+      "name": "测试",
+      "type": 3,
+      "api": "https://gh-proxy.org/https://github.com/rrzt/homeday/blob/master/json/fulcs.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+      // "jar": "https://gh-proxy.org/https://raw.githubusercontent.com/bestttfc/jiema/main/tao.jar"
+    },
+                {
+      "key": "fuli1",
+      "name": "综合1",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E7%BB%BC%E5%90%881.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+      // "jar": "https://gh-proxy.org/https://raw.githubusercontent.com/bestttfc/jiema/main/tao.jar"
+    },
+                  {
+      "key": "fuli2",
+      "name": "综合2",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E7%BB%BC%E5%90%882.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
+                           {
+      "key": "fuli7",
+      "name": "综合3",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E7%BB%BC%E5%90%883.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
+                           {
+      "key": "fuli3",
+      "name": "东亚1",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E4%B8%9C%E4%BA%9A.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
+                                    {
+      "key": "fuli5",
+      "name": "传媒合集",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E4%BC%A0%E5%AA%92.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
+          "key": "fuli6",
+      "name": "自拍合集",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E8%87%AA%E6%8B%8D.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
+                   "key": "fuli9",
+      "name": "自拍合集",
+      "type": 3,
+      "api": "https://dl.kstore.dev/download/11325/py/ful%E4%B8%89%E6%BA%90.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "ext": ""
+         },
     {
       "key": "合集",
       "name": "合ㅤ集ㅤ⤵⤵⤵⤵⤵⤵⤵⤵⤵⤵⤵⤵⤵⤵ㅤ点击主页切换站源",
@@ -108,7 +188,7 @@
       "key": "cam4",
       "name": "cam4",
       "type": 4,
-      "jar": "https://v4.gh-proxy.org/https://github.com/softttfc/sourcecollect/blob/master/yinshiyuan18/jar/xyqxbpq.jar",
+      "jar": "https://v4.gh-proxy.org/https://github.com/softttfc/sourcecollect/blob/master/yinshiyuan18/jar/xyqxbpq新.jar",
       "api": "https://zh.cam4.com",
       "searchable": 0,
       "quickSearch": 0
@@ -232,6 +312,60 @@
       "type": 3,
       "api": "https://ghfast.top/https://raw.githubusercontent.com/FGBLH/GHK/refs/heads/main/py/Pandalive直播.py"
     },
+        {
+      "key": "AdultpornaAV",
+      "name": "AdultpornaAV.py｜🔞",
+      "type": 3,
+      "api": "https://gh-proxy.org/https://github.com/ge6bu6/1/blob/main/py/AdultpornaAV.py"
+    },
+        {
+      "key": "One",
+      "name": "One.py｜🔞",
+      "type": 3,
+      "api": "https://gh-proxy.org/https://github.com/ge6bu6/1/blob/main/py/One.py"
+    },
+        {
+      "key": "草榴社区",
+      "name": "草榴社区(关梯).py｜🔞",
+      "type": 3,
+      "api": "https://gh-proxy.org/https://github.com/ge6bu6/1/blob/main/py/草榴社区.py"
+    },
+        {
+      "key": "madou8",
+      "name": "madou8.py｜🔞",
+      "type": 3,
+      "api": "https://gh-proxy.org/https://github.com/ge6bu6/1/blob/main/py/madou8.py"
+    },
+    {
+  "key": "乐播资源",
+  "name": "箐箐🍀乐播",
+  "type": 1,
+  "api": "https:lbapi9.com/api.php/provide/vod/at/json/",
+  "searchable": 1,
+  "changeable": 1
+},
+{
+  "key": "采集G(杏吧资源)",
+  "name": "箐箐🍀杏吧",
+  "type": 0,
+  "api": "https://xingba111.com/api.php/provide/vod/at/xml",
+  "searchable": 1,
+  "quickSearch": 0
+},
+       {
+            "key": "黄库",
+            "name": "🔞黄库[xbpq]",
+            "type": 3,
+            "api": "csp_XBPQ",
+            "ext": "https://gh-proxy.org/https://github.com/ycc1195835265/18/blob/main/%E5%8D%81%E5%85%AB/json/%E9%BB%84%E5%BA%93.json"
+        },
+                {
+            "key": "假miss",
+            "name": "🔞假miss[xbpq]🪜",
+            "type": 3,
+            "api": "csp_XBPQ",
+            "ext": "https://gh-proxy.org/https://github.com/ycc1195835265/18/blob/main/%E5%8D%81%E5%85%AB/json/假miss.json"
+        },
     {
     "key": "黑色影视", 
     "name": "💞黑色影视💞", 
@@ -8729,3 +8863,8 @@
     "cms.qdwght.com"
   ]
 }
+
+
+
+
+×
