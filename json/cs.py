@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN 2026年12月27日
+# >>> tvtool 说明 BEGIN
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -22,8 +22,8 @@
 #
 # 【常用开关】都在 class Spider: 里，直接改等号右边
 #   名称               当前值          作用
-#   HOME_SHOW        ()           首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
-#   HOME_NUM         {}           逐源限制栏目数：tag 到个数的映射，不写=全部
+#   HOME_SHOW        ('kz',)      首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
+#   HOME_NUM         {'kz': 8}    逐源限制栏目数：tag 到个数的映射，不写=全部
 #   HOME_BUDGET      8.0          首页各源并发预算，秒；调小更快但可能漏源
 #   HOME_TTL         90           首页结果缓存，秒
 #   HOME_CLASS_MAX   12           单源首页分类上限，-1 不限
@@ -15678,8 +15678,8 @@ class Spider(_BaseSpider):
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
     HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
-    HOME_SHOW = ()      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
-    HOME_NUM = {}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
+    HOME_SHOW = ('kz',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
+    HOME_NUM = {'kz': 8}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -17268,7 +17268,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = ('夸克|无限|移动云|联通云|天翼云', '4k|高码|高码云|咕噜', '解析|腾讯视频|qq|小腾|腾讯', '1080|blue|蓝光|超高清|自建蓝光|超清')
+    KEYWORDS = ('夸克|无限|移动云|联通云|天翼云|高码', '4k', '解析|腾讯|qq|小腾', '蓝光', '1080|超高清|超清|高清|p+')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
@@ -17958,6 +17958,30 @@ def _tpl_home(self, filter=True):
     cl = [c for c in (got.get('class') or [])
           if isinstance(c, dict)
           and str(c.get('type_id') or '').startswith('U|')]
+    # HOME_SHOW 点名的源：got 里本来就带着它的栏目（_home_best/_home_all 抽出来的），
+    # 按 HOME_NUM 截断直接留下。以前这里无条件只留 U|，等于把「设了 8 个栏目」的
+    # 命中率押在下面 join(1.5) 秒里 _tpl_pull 能不能回来 —— 它实测要 5 秒，
+    # 于是同样设 8 个，这次显示 8 个、下次 5 个、再下次 0 个，全看网速。
+    try:
+        _show = tuple(getattr(self, 'HOME_SHOW', ()) or ())
+        _order = tuple(getattr(self, 'ORDER', ()) or ())
+        _seen_cid = set(c.get('type_id') for c in cl)
+        for _tag in _show:
+            if _tag not in _order:
+                continue
+            try:
+                _num = int((getattr(self, 'HOME_NUM', {}) or {}).get(_tag) or 0)
+            except Exception:
+                _num = 0
+            _rows = [c for c in (got.get('class') or [])
+                     if isinstance(c, dict)
+                     and str(c.get('type_id') or '').startswith(_tag + '|')]
+            for c in (_rows[:_num] if _num else _rows):
+                if c['type_id'] not in _seen_cid:
+                    cl.append(c)
+                    _seen_cid.add(c['type_id'])
+    except Exception as _e:
+        _note('swallow', '_tpl_home.show', _e)
     have = set(c.get('type_id') for c in cl)
     for c in extra:
         if c['type_id'] not in have:
@@ -17997,10 +18021,42 @@ def _tpl_home(self, filter=True):
     except Exception:
         pass
     if not (got.get('list') or []):
-        got['list'] = [{'vod_id': 'tpl|note',
-                        'vod_name': '这是空模板，还没有任何源',
-                        'vod_pic': '',
-                        'vod_remarks': '用 tvtool 合并源后再放进壳'}]
+        # 【推荐位修复·lite 同步】homeContent 的 list 一旦非空，壳就只渲染它、
+        # 不再调 homeVideoContent。以前这里无条件塞一张「空模板」占位卡，等于把
+        # homeVideoContent 能拉到的几十条推荐全挡在门外 —— 表现就是
+        # 「源都接好了，首页推荐栏只有一张空模板图」。
+        # 现在先向 homeVideoContent 要真推荐（它内部并发各源、并把 vod_id
+        # 加密成壳能解的形状），要到了就用它并写回首页缓存；一条都没有才退回占位卡。
+        _hv = []
+        _ob = self.HOME_BUDGET
+        try:
+            # 这里只为「首页首屏有内容」，别等满 8 秒：临时把并发预算压到 3.5s，
+            # 拿到多少算多少（限量 40 条，3.5s 通常已够铺满一屏）。
+            try:
+                self.HOME_BUDGET = min(float(_ob or 8.0), 3.5)
+            except Exception:
+                pass
+            _hv = [x for x in ((self.homeVideoContent() or {}).get('list') or [])
+                   if isinstance(x, dict)
+                   and not str(x.get('vod_id') or '').startswith('tpl|')]
+        except Exception:
+            _hv = []
+        finally:
+            try:
+                self.HOME_BUDGET = _ob
+            except Exception:
+                pass
+        if _hv:
+            got['list'] = _hv
+            try:
+                self._home = (time.time(), dict(got))
+            except Exception:
+                pass
+        else:
+            got['list'] = [{'vod_id': 'tpl|note',
+                            'vod_name': '这是空模板，还没有任何源',
+                            'vod_pic': '',
+                            'vod_remarks': '用 tvtool 合并源后再放进壳'}]
     return got
 
 def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
@@ -18018,6 +18074,34 @@ def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
     return _TPL_ORIG_CAT(self, tid, pg, filter, extend)
 
 Spider.homeContent = _tpl_home
+
+_TPL_ORIG_HV = Spider.homeVideoContent
+
+
+def _tpl_hv(self):
+    """推荐位兜底：最近一次真有内容的 list 一直留着。
+
+    homeVideoContent 内部是「11 个源并发 + 3.5 秒预算」，网慢的那次一条都
+    回不来，壳就把推荐栏渲染成空模板卡或干脆空白 —— 同一份代码这次 40 条、
+    下次 1 条、再下次 0 条。这里把最近一次成功的结果存在实例上，本次拉不到
+    直接给它，拉到新的再覆盖。只有进程刚起、第一次就没拉到时才会真的空。
+    """
+    lst = []
+    try:
+        got = _TPL_ORIG_HV(self) or {}
+        lst = [x for x in (got.get('list') or [])
+               if isinstance(x, dict)
+               and not str(x.get('vod_id') or '').startswith('tpl|')]
+    except Exception as _e:
+        _note('swallow', 'Spider.homeVideoContent', _e)
+        lst = []
+    if lst:
+        self.__dict__['_hv_last'] = lst
+        return {'list': lst}
+    return {'list': self.__dict__.get('_hv_last') or []}
+
+
+Spider.homeVideoContent = _tpl_hv
 
 Spider.categoryContent = _tpl_cat
 
