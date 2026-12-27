@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN2026年12月26日
+# >>> tvtool 说明 BEGIN
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -22,8 +22,8 @@
 #
 # 【常用开关】都在 class Spider: 里，直接改等号右边
 #   名称               当前值          作用
-#   HOME_SHOW        ('kz',)      首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
-#   HOME_NUM         {'kz': 8}    逐源限制栏目数：tag 到个数的映射，不写=全部
+#   HOME_SHOW        ()           首页顶上挂哪些源的栏目（tag 元组，空=只留通用类）
+#   HOME_NUM         {}           逐源限制栏目数：tag 到个数的映射，不写=全部
 #   HOME_BUDGET      8.0          首页各源并发预算，秒；调小更快但可能漏源
 #   HOME_TTL         90           首页结果缓存，秒
 #   HOME_CLASS_MAX   12           单源首页分类上限，-1 不限
@@ -2961,7 +2961,7 @@ def ka_multi_lines(eps, budget=None):
     """整季按"线路"克隆成多列，让影视仓能切线路。
 
     真站详情只给一串 token，线路在 GET PLAY_RESOLVE 的 line_options 里。
-    取前几条（官方/4K 优先），每列写成 第N集$token@@线路id，播放时按 id 选线。
+    取前几条（官方/K4K 优先），每列写成 第N集$token@@线路id，播放时按 id 选线。
     线路少或没配 PLAY_LINE_SEP 就返回 None，沿用单列。
     """
     if not (ka_PLAY_RESOLVE and ka_PLAY_LINE_SEP) or not eps:
@@ -3264,7 +3264,7 @@ def ka_pagecount(j, pg, n):
     """翻页上限：响应给 pagecount 就用它，其次看 pagination.has_more，
     最后按"这页塞满了就还有下一页"兜底。
 
-    以前只认 KEY_PAGE，REST 站根本没有这个字段 → pagecount 恒 1，
+    以前只认 KEY_PAGE，REST 站根本没有这个字段 → pagecount 恒 K1，
     影视仓只能翻一页，后面几万条内容全看不到。
     """
     v = ka_dig(j, ka_KEY_PAGE)
@@ -4206,7 +4206,7 @@ def x14_get_session():
 def x14_http(url, method="GET", headers=None, body=None, data=None,
          timeout=25, retry=1, raw=False, allow_redirects=True):
     """统一请求。data= 等价于原 js 的 data（自动 JSON 序列化）。
-    allow_redirects=False 时不跟随 302，用于读取 Location 头（百度 dlink 取直链）。
+    allow_redirects=False 时不跟随 K302，用于读取 Location 头（百度 dlink 取直链）。
     优先用 requests.Session（连接复用/更快）；不可用时降级 urllib。"""
     if data is not None and body is None:
         body = data
@@ -4375,7 +4375,7 @@ x14_MASK_SIZE_MAX = 8 * 1024 ** 3  # 单集视频上限 8GB；更大的 .zip 多
 
 def x14_is_masked_video(name, size=0):
     """判断压缩包后缀文件是否为「防和谐伪装的单集视频」。
-    带集数命名(201 4K.7z/第05集.rar)或体积落在单集视频区间(200MB~8GB)即视为视频；
+    带集数命名(201 K4KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK.7z/第05集.rar)或体积落在单集视频区间(200MB~8GB)即视为视频；
     超大文件(如 12GB 的 001-019.zip)是真正的合集压缩包，排除。"""
     n = name or ""
     if not x14_MASK_EXT.search(n):
@@ -4468,7 +4468,7 @@ def x14_sort_video_list(lst, name_key="file_name"):
 
 def x14_norm_ep_key(name):
     """归一化集数 key：保留季号，纯数字占位默认归到第 1 季。
-    01.mp4(0,1) 与 S01E01(1,1) 都归到 (1,1) 视为同一集；
+    K01.mp4(0,1) 与 S01E01(1,1) 都归到 (1,1) 视为同一集；
     S02E01(2,1) 保留季号，不会被误删。"""
     sea, ep = x14_ep_key(name)
     if not ep:
@@ -4479,7 +4479,7 @@ def x14_norm_ep_key(name):
 def x14_dedup_videos(lst, name_key="file_name"):
     """同一集去重并按集号升序（修复夸克/百度选集混乱 + 播放转圈）：
     - 只按「季+集号」分组：同集多版本只留一个，优先「可稳定播放」的版本；
-    - 版本优先级：普通mp4/mkv > 4K/高码率 > iso / 4K60帧极清（后两者易转圈/0KB/s）；
+    - 版本优先级：普通mp4/mkv > K4K/高码率 > iso / K4K60帧极清（后两者易转圈/K0KB/s）；
       同优先级内取体积较大者(画质更高)。
     - 认不出集号的(宣传片/花絮)沉底，按清洗文件名去重；
     - 片头/片尾/op/ed 等按文件名精确过滤，不误伤正片。
@@ -5169,7 +5169,7 @@ def x14_go_alive(url=None, headers=None):
     """探测 GO 多线程代理(127.0.0.1:5266)是否【真的能代理网盘视频】。
     [普通壳兼容] 不能只靠 ping：部分非 OK 壳子也占用 5266 且能回 'ok'，
     但没有 OK 的 CWP jar 网盘适配，实际代理不了网盘直链 → 播不了。
-    因此 ping 通过后，再用真实直链经 GO 拉 1KB 验证；拉不到即判离线，
+    因此 ping 通过后，再用真实直链经 GO 拉 K1KB 验证；拉不到即判离线，
     由 build_mt_url 改走 App 内置代理(跨壳通用)。带 TTL 缓存避免逐集探测拖慢详情。"""
     now = time.time()
     ttl = 60 if x14_GO_STATE["alive"] else 10
@@ -5220,7 +5220,7 @@ x14_Z7_TIMEOUT = 30
 
 def x14_z7_parse_header(sig, nh):
     """严格解析 7z header，返回 (packsize, dict_size, unpack_size)；失败 None。
-    按 7z 格式顺序解析 MainStreamsInfo -> Folder/Coder -> CodersUnpackSize，
+    按 K7z 格式顺序解析 MainStreamsInfo -> Folder/Coder -> CodersUnpackSize，
     不用宽松字节扫描（会把文件名/size 里的字节误当成 coder 参数）。"""
     import struct as _st
     try:
@@ -5512,9 +5512,9 @@ x14_LSP_PROBE_BYTES = 256        # /probe 探测字节数
 def x14_unquote_proxy_value(s):
     """代理参数解码：只在 scheme 仍被编码时解一次，避免破坏 OSS 签名里的 %2F/%3D。
 
-    OSS 签名直链的 Signature 参数含 %2F / %3D 这类必须保留的百分号编码。
-    HTTP 框架解析 query 时已 unquote 过一次，若这里再解一次会把 %2F 变成 /、
-    %3D 变成 =，OSS 校验签名失败返回 403 XML，播放器读到 XML 头即报
+    OSS 签名直链的 Signature 参数含 %K2F / %K3D 这类必须保留的百分号编码。
+    HTTP 框架解析 query 时已 unquote 过一次，若这里再解一次会把 %K2F 变成 /、
+    %K3D 变成 =，OSS 校验签名失败返回 403 XML，播放器读到 XML 头即报
     Container Unsupported。scheme 已是明文 http(s):// 说明框架解过，绝不再解。
     """
     if not s or "%" not in s:
@@ -7586,7 +7586,7 @@ class x14_Quark(object):
         """刷新一次性 share_fid_token。
 
         夸克的 share_fid_token 是一次性的：详情页解析时拿到的 token 等到用户真正点播放
-        时往往已失效（file/download 返回 403「token校验异常」），尤其 mp3 伪装防和谐资源
+        时往往已失效（file/download 返回 K403「token校验异常」），尤其 mp3 伪装防和谐资源
         只能走无限直链、无法靠 play_urls 兜底。播放前重新列一次目录、取当前有效 token。
         """
         if not (fid and share_id and stoken):
@@ -8214,7 +8214,7 @@ class x14_Baidu(object):
 
         重要：jar 的 userId 来自配置中心登录结果（形如 {\"userId\":\"6967755751\",...}），
         它不是百度 uk，也不是 BDUSS。签名 rand = sha1(sha1(BDUSS)+userId+SALT_A+time+SALT_C)
-        必须用这个 userId，实测填错(空串/uk)会得到 errno=8001，填对则 errno=0。
+        必须用这个 userId，实测填错(空串/uk)会得到 errno=K8001，填对则 errno=K0。
         绝不能再用 gettemplatevariable 实时抓 uk 当 userId（那是错的，正是之前播放失败的根源）。
         """
         if getattr(self, "_userid", ""):
@@ -10176,7 +10176,7 @@ class X13Spider(_BaseSpider):
     def localProxy(self, param):
         """本地代理兜底(m3u8 分片/KEY、图片代取)。
 
-        ★返回必须是 dict 契约 {'code','content','headers'}(71模板/FongMi 实证);
+        ★返回必须是 dict 契约 {'code','content','headers'}(K71模板/FongMi 实证);
           list 格式 [status,ctype,body,None] 壳不认, 是资源空白的经典原因。
         ★参数兼容 dict(url/u/key 键) 与裸串; 统一剥离 proxy?url=/proxy:// 前缀并 unquote。
         """
@@ -10943,7 +10943,7 @@ def zh_multi_lines(eps, budget=None):
     """整季按"线路"克隆成多列，让影视仓能切线路。
 
     真站详情只给一串 token，线路在 GET PLAY_RESOLVE 的 line_options 里。
-    取前几条（官方/4K 优先），每列写成 第N集$token@@线路id，播放时按 id 选线。
+    取前几条（官方/K4K 优先），每列写成 第N集$token@@线路id，播放时按 id 选线。
     线路少或没配 PLAY_LINE_SEP 就返回 None，沿用单列。
     """
     if not (zh_PLAY_RESOLVE and zh_PLAY_LINE_SEP) or not eps:
@@ -11246,7 +11246,7 @@ def zh_pagecount(j, pg, n):
     """翻页上限：响应给 pagecount 就用它，其次看 pagination.has_more，
     最后按"这页塞满了就还有下一页"兜底。
 
-    以前只认 KEY_PAGE，REST 站根本没有这个字段 → pagecount 恒 1，
+    以前只认 KEY_PAGE，REST 站根本没有这个字段 → pagecount 恒 K1，
     影视仓只能翻一页，后面几万条内容全看不到。
     """
     v = zh_dig(j, zh_KEY_PAGE)
@@ -14207,6 +14207,9 @@ def x1_aes_gcm_decrypt(key, nonce, ct):
 x1_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 
 
+x1_A = x1_P_A = x1_P - 3
+
+
 x1_GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
 
 
@@ -14222,7 +14225,7 @@ def x1_pt_add(p1, p2):
     x1, y1 = p1; x2, y2 = p2
     if x1 == x2:
         if (y1 + y2) % x1_P == 0: return None
-        lam = (3 * x1 * x1 + _A) * pow(2 * y1, x1_P - 2, x1_P) % x1_P
+        lam = (3 * x1 * x1 + x1_A) * pow(2 * y1, x1_P - 2, x1_P) % x1_P
     else:
         lam = (y2 - y1) * pow((x2 - x1) % x1_P, x1_P - 2, x1_P) % x1_P
     x3 = (lam * lam - x1 - x2) % x1_P
@@ -15675,8 +15678,8 @@ class Spider(_BaseSpider):
     HOME_SOURCE = 'yt'     # 首页数据源：yt=影探 / gg=咕噜 / pd=片单已移除
     # 首页回退链：上一个源拿不到内容就试下一个，避免一个源挂了首页全白
     HOME_CHAIN = ()     # 空模板：合并源后由 tvtool 或手工填
-    HOME_SHOW = ('kz',)      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
-    HOME_NUM = {'kz': 8}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
+    HOME_SHOW = ()      # 首页顶上要不要挂某个源的栏目：默认全不挂，只留「通用·xx」
+    HOME_NUM = {}       # 每个源挂几个栏目：tag 到个数的映射，没写的或 0 = 全部
     HOME_CLASS_MAX = 12    # 首页最多挂几个分类（壳会逐个预取，太多拖慢）
     HOME_TTL = 90          # 首页结果缓存（秒）—— 壳会连着调 homeContent/homeVideoContent
     CAT_TTL = 60           # 分类首页缓存（秒）
@@ -16079,7 +16082,7 @@ class Spider(_BaseSpider):
     UF_PROBE_BUDGET = 4.5
     UCATS = (
         ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院')),
-        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧')),
+        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
         ('doc', '纪录片', ('纪录', '记录')),
         ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '恐怖片', '国产老片', '冷门佳片', 'TOP250', '蓝光原盘')),
@@ -16294,6 +16297,7 @@ class Spider(_BaseSpider):
         lacks = [t for t in lacks if now - stamp.get(t, 0) > 120.0]
         if not lacks:
             return mapping
+        lacks = lacks[:4]      # 单次最多补 4 个：mapping 全空时不能一次打满 11 个源
         def work(tag, box):
             ob = self._src(tag)
             if ob is None:
@@ -16577,7 +16581,7 @@ class Spider(_BaseSpider):
         items, seen = [], set()
         for tag in tags:
             got = box.get(tag) or {}
-            for it in (got.get('list') or [])[:40]:
+            for _pos, it in enumerate((got.get('list') or [])[:40]):
                 if not isinstance(it, dict):
                     continue
                 name = str(it.get('vod_name') or '').strip()
@@ -16598,12 +16602,17 @@ class Spider(_BaseSpider):
                 it['_uf_rmk0'] = ('[%s] %s'
                                   % (self.LABELS.get(tag, tag), note)).strip()
                 it['_uf_ytless'] = bool(yt_absent and tag != 'yt')
+                it['_uf_pos'] = _pos          # 源内位置：交错排序用
+                it['_uf_tag'] = tag
                 items.append(it)
         # 先按源优先级稳定排序（决定同一天的先后），再按更新时间倒序整体排，
         # 结果是「各源的片按时间穿插」，最新更新的排在最前面。
+        # 第二级用源内位置，让「各源第 1 条、各源第 2 条…」交错，而不是一个源
+        # 堆满一屏才轮到下一个（这些源 95% 的片没有日期，一级 key 全是 (0,0,0)）。
         idx = {id(x): i for i, x in enumerate(items)}
         try:
             items.sort(key=lambda x: (tuple(-v for v in self._item_time(x)),
+                                      int(x.get('_uf_pos') or 0),
                                       idx[id(x)]))
         except Exception as exc:
             _note('uf-sort', ucat, exc)
@@ -17203,7 +17212,7 @@ class Spider(_BaseSpider):
         return out
 
     REAL4K = frozenset(['影探·联通云', '影探·移动云', '影探·天翼云', '影探·腾讯', '小山·蓝光4K【推荐】', '小山·4K', '橘汁·新咕噜4K', '橘汁·鲸宝4K', '橘汁新·自建4K-4', '橘汁新·自建4K-3', '橘汁新·VIP4K', '橘汁新·JD4K-可下载', '小鸡·JD4K', '小鸡·ZJ4K', '小鸡·CO4K', '四源4K·天堂·高清蓝光4K', '四源4K·布布·zijianm3u8', '四源4K·华谊·蓝光4K', '四源4K·苹果·高清蓝光4K', '咕噜·新咕噜4K', '咕噜·鲸宝4K', '枫奇·至臻4K', '找剧·4K海外-官方C'])
-    BAD_LINES = frozenset(['咕噜·iyf4k', '咕噜·小熊', '影探·优酷', '影探·爱奇艺','找剧·1080P-官方Z', '稀饭·次元城·CYC_Main(需登录)'])
+    BAD_LINES = frozenset(['咕噜·iyf4k', '咕噜·小熊', '影探·优酷', '影探·爱奇艺', '影探·腾讯', '找剧·1080P-官方Z', '稀饭·次元城·CYC_Main(需登录)'])
     LINE_FIRST = ('影探', '山楂', '小山', '橘汁', '小鸡', '剧下饭', '四源',
                   '咕噜', '枫奇', 'FoFo', '稀饭', '找剧')   # 线路优先级
 
@@ -17259,13 +17268,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = (
-            '4k|高码|高码云|jd4k|4k-2|2160|UHD',
-            '夸克|原盘|remux|bdrip|bluray|无限|盘',
-            'QQ|qq|小腾|腾讯|腾讯视频|爱奇艺|qy|小艺|qiyi',
-            '蓝光|1080p',
-            '高清|1080|超清',
-            )
+    KEYWORDS = ('夸克|无限|移动云|联通云|天翼云', '4k|高码|高码云|咕噜', '解析|腾讯视频|qq|小腾|腾讯', '1080|blue|蓝光|超高清|自建蓝光|超清')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
@@ -17994,42 +17997,10 @@ def _tpl_home(self, filter=True):
     except Exception:
         pass
     if not (got.get('list') or []):
-        # 【推荐位修复】homeContent 的 list 一旦非空，壳就只渲染它、不再调
-        # homeVideoContent。以前这里无条件塞一张「空模板」占位卡，等于把
-        # homeVideoContent 能拉到的几十条推荐全挡在门外 —— 表现就是
-        # 「源都接好了，首页推荐栏只有一张空模板图」。
-        # 现在先向 homeVideoContent 要真推荐（它内部并发各源、并把 vod_id
-        # 加密成壳能解的形状），要到了就用它并写回首页缓存；一条都没有才退回占位卡。
-        _hv = []
-        _ob = self.HOME_BUDGET
-        try:
-            # 这里只为「首页首屏有内容」，别等满 8 秒：临时把并发预算压到 3.5s，
-            # 拿到多少算多少（限量 40 条，3.5s 通常已够铺满一屏）。
-            try:
-                self.HOME_BUDGET = min(float(_ob or 8.0), 3.5)
-            except Exception:
-                pass
-            _hv = [x for x in ((self.homeVideoContent() or {}).get('list') or [])
-                   if isinstance(x, dict)
-                   and not str(x.get('vod_id') or '').startswith('tpl|')]
-        except Exception:
-            _hv = []
-        finally:
-            try:
-                self.HOME_BUDGET = _ob
-            except Exception:
-                pass
-        if _hv:
-            got['list'] = _hv
-            try:
-                self._home = (time.time(), dict(got))
-            except Exception:
-                pass
-        else:
-            got['list'] = [{'vod_id': 'tpl|note',
-                            'vod_name': '这是空模板，还没有任何源',
-                            'vod_pic': '',
-                            'vod_remarks': '用 tvtool 合并源后再放进壳'}]
+        got['list'] = [{'vod_id': 'tpl|note',
+                        'vod_name': '这是空模板，还没有任何源',
+                        'vod_pic': '',
+                        'vod_remarks': '用 tvtool 合并源后再放进壳'}]
     return got
 
 def _tpl_cat(self, tid, pg='1', filter=True, extend=None):
@@ -18240,10 +18211,37 @@ def _uf_catalog_dispatch(self, force=False):
 
 
 def _uf_ensure_dispatch(self, ucat, mapping):
-    # 新配置每次全量重扫，不需要“补识别”
-    if _uf_is_new(self):
+    # 以前 new 模式直接 return mapping（等于“从不补识别”）：某个源某次 homeContent
+    # 超时/失败，它在这个栏目里就一直缺席，只能等 UF_TTL(900s) 全量重建。
+    # 现在恢复旧版思路：只对“已缓存里缺的源”补问，冷却 120 秒，单次最多 4 个。
+    if not _uf_is_new(self):
+        return _uf_ORIG_ENSURE(self, ucat, mapping)
+    try:
+        extra = tuple(getattr(self, 'UF_EXTRA', ()) or ())
+        order = tuple(getattr(self, 'ORDER', ()) or ())
+        if len(order) > len(extra):
+            # 新配置下模板补丁区在 _new 分支就早退了，sp.UF_EXTRA 从没被赋成真源，
+            # 一直是模板默认的 4 个占位 tag（补了也是 _src→None）。真源清单在 ORDER。
+            extra = order
+        lacks = [t for t in extra if t not in (mapping or {})]
+        if not lacks:
+            return mapping
+        now = time.time()
+        stamp = getattr(self, '_uf_try', None)
+        if not isinstance(stamp, dict):
+            stamp = self.__dict__['_uf_try'] = {}
+        lacks = [t for t in lacks if now - stamp.get(t, 0) > 120.0]
+        if not lacks:
+            return mapping
+        keep = self.UF_EXTRA
+        self.UF_EXTRA = tuple(lacks[:4])      # 临时收窄，_ORIG_ENSURE 只问这几个
+        try:
+            return _uf_ORIG_ENSURE(self, ucat, mapping) or mapping
+        finally:
+            self.UF_EXTRA = keep
+    except Exception as _e:
+        _note('swallow', 'Spider._uf_ensure_catchup', _e)
         return mapping
-    return _uf_ORIG_ENSURE(self, ucat, mapping)
 
 
 def _uf_src_dispatch(self, tag):
