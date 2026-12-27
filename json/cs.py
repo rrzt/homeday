@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN2026年12月27日
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -16102,8 +16102,10 @@ class Spider(_BaseSpider):
     UF_BADGE_IN = 'remarks'  # 角标位置：remarks=下方标签行；year=左上角年份徽标（「2026·5源」）
     UF_TTL = 900
     UF_BUDGET = 6.5        # 通用页等齐各源的时间；太短就只出一个源的片
-    UF_PG_TTL = 240        # 合并结果缓存时长
-    UF_SRC = 3             # 够 3 个源都出了片就提前返回，不死等卡死的源
+    UF_PG_TTL = 420        # 合并结果缓存时长（0.18.76：SW 模式下它同时是「多久允许后台刷一次」的旋钮）
+    UF_SRC = 8             # 够 8 个源都出了片就提前返回；实测 2.5s 时已有 10 源回来，基本不额外等
+    UF_CARRY = True        # 0.18.75 目录重建时，本次没响应的源沿用上一轮栏目号
+    UF_SW = True           # 0.18.76 通用页缓存「先给旧、后台再刷」（stale-while-revalidate）
     NET_MAX = 3            # 同时对多少个源发请求：开大会被 WAF 当成爬虫
     PREFETCH_PAGES = False  # 首页阶段预热通用页第一页（默认关，见 _uf_prewarm）
     PREFETCH_CATALOG = True  # 首页后台建分类目录；壳加载慢/白屏时改 False（首次进通用页再建）
@@ -16502,11 +16504,37 @@ class Spider(_BaseSpider):
                              json.dumps(extend or {}, sort_keys=True, ensure_ascii=False))
         pgcache = self.__dict__.setdefault('_uf_pg', {})
         hit = pgcache.get(ck)
+        # UF_SW：刷新线程自己不受缓存约束，否则会自己命中自己、永远刷不动
+        if self.__dict__.get('_uf_pg_bypass') == ck:
+            hit = None
         if hit:
             # 只「一个源」的合并结果不能缓存太久：用户下一次进来看不到别的源，
             # 会以为永远只有一个源。给 20 秒重试窗口，够下一个源醒过来。
             ttl = self.UF_PG_TTL if hit[2] >= 2 else 20.0
-            if time.time() - hit[0] < ttl:
+            age = time.time() - hit[0]
+            if age < ttl:
+                # UF_SW（0.18.76）：过了一半寿命就先给旧的、后台再刷一次（stale-while-revalidate）。
+                # 这一屏永远秒开，下次进来看到的是新的。关掉：UF_SW=False 即退回纯 TTL 缓存。
+                if (getattr(self, 'UF_SW', False) and age > ttl * 0.5
+                        and not self.__dict__.get('_uf_pg_busy_' + ck)):
+                    self.__dict__['_uf_pg_busy_' + ck] = True
+
+                    def _uf_pg_refresh(ck=ck, ucat=ucat, pg=pg, extend=extend):
+                        try:
+                            time.sleep(1.2)   # 让前台这一屏的请求先跑完，别跟它抢 NET_MAX 的槽
+                            self.__dict__['_uf_pg_bypass'] = ck
+                            try:
+                                self._uf_category(ucat, pg, extend)
+                            finally:
+                                self.__dict__.pop('_uf_pg_bypass', None)
+                        except Exception as _e:
+                            _note('swallow', 'uf-pg-refresh', _e)
+                        finally:
+                            self.__dict__.pop('_uf_pg_busy_' + ck, None)
+
+                    _th = threading.Thread(target=_uf_pg_refresh)
+                    _th.daemon = True
+                    _th.start()
                 return self._apply_badge(hit[1])
         box = {}
 
@@ -16549,7 +16577,12 @@ class Spider(_BaseSpider):
                          if isinstance(v, dict) and (v.get('list') or [])])
             yt_alive = any(getattr(t, 'tag', '') == 'yt' and t.is_alive()
                            for t in ths)
-            if n_src >= self.UF_SRC and time.time() - start >= 2.5 and not yt_alive:
+            _el = time.time() - start
+            # 两段式放行：够 UF_SRC 个源且过了 2.5s 就走；4 秒还没够就按老规矩（≥3 源）走，
+            # 免得「今天只有 5 个源醒着」把整页拖到 UF_BUDGET（6.5s）。
+            if not yt_alive and _el >= 2.5 and n_src >= self.UF_SRC:
+                break
+            if not yt_alive and _el >= 4.0 and n_src >= 3:
                 break
             if not any(t.is_alive() for t in ths):
                 break
@@ -16623,6 +16656,7 @@ class Spider(_BaseSpider):
                             for _k, v in cnt.items())}
         n_src = len([1 for v in box.values()
                      if isinstance(v, dict) and (v.get('list') or [])])
+        pgcache.pop(ck, None)   # 先摘再插，排到末尾；不然刚刷新的这条会被「删最早 10 个」当老的清掉
         pgcache[ck] = (time.time(), out, n_src)
         if len(pgcache) > 40:
             for k in list(pgcache)[:10]:
@@ -17268,7 +17302,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = ('夸克|无限|移动云|联通云|天翼云|高码', '4k', '解析|腾讯|qq|小腾', '蓝光', '1080|超高清|超清|高清|p+')
+    KEYWORDS = ('移动云|天翼云|联通云', '高码|夸克|无限', '4k|2160|UHD', '腾讯|qq|小腾', '蓝光', '1080|超高清|高清')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
@@ -17938,6 +17972,15 @@ def _tpl_home(self, filter=True):
             res['data'] = _tpl_pull(self)
         except Exception:
             res['data'] = {}
+        # 目录预热放这儿而不是首页开头：_tpl_pull 刚把结果写进 _TPL_CACHE，
+        # 目录构建直接吃它（0 请求），把「首次进通用页等 3 秒建目录」挪到首页后台
+        try:
+            self._uf_prewarm()
+        except Exception as _e:
+            try:
+                _note('swallow', '_tpl_home.prewarm', _e)
+            except Exception:
+                pass
 
     th = threading.Thread(target=_bg)
     th.daemon = True
