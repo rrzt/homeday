@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN  2026年12月28日
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -16081,11 +16081,11 @@ class Spider(_BaseSpider):
     UF_CAP = 3
     UF_PROBE_BUDGET = 4.5
     UCATS = (
-        ('movie', '电影', ('最新电影', '电影', '影片', '华语热门', '外语片', '好莱坞', '片库', '家庭影院')),
-        ('tv', '电视剧', ('新剧', '热播国剧', '电视剧', '连续剧', '剧集', '港台剧', '国剧', '大陆剧', '港剧', '欧美剧', '韩剧', '美剧', '日剧', '泰剧', '海外剧', '台剧', '英剧', '俄剧')),
+        ('movie', '新电影', ('最新电影', '新电影', '电影', '影片', '华语热门', '外语片', '好莱坞', '片库', '家庭影院')),
+        ('tv', '电视剧', ('新剧', '热播国剧', '电视剧', '连续剧', '剧集', '国剧', '大陆剧', '港台剧', '港剧', '欧美剧', '韩剧', '美剧', '日剧', '泰剧', '海外剧', '台剧', '英剧', '俄剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
         ('doc', '纪录片', ('纪录', '记录')),
-        ('u1', '经典', ('经典国产', '邵氏武侠', '明星专辑', '恐怖片', '国产老片', '冷门佳片', 'TOP250', '蓝光原盘')),
+        ('u1', '经典', ('经典国产', '邵氏武侠', '明星专辑', '恐怖片', 'TOP250', '国产老片', '冷门佳片', '蓝光原盘')),
         ('short', '短剧', ('短剧', '竖屏', '微短')),
         ('anime', '动漫', ('动漫', '动画', '番剧', '国漫', 'OVA', '日漫', '漫剧')),
     )
@@ -16473,6 +16473,31 @@ class Spider(_BaseSpider):
             return (int(m.group(1)), 0, 0)
         return (0, 0, 0)
 
+    def _uf_ranked(self, lst):
+        """把一源的一页按「新鲜度」归位，让 _uf_pos 真正代表「这个源里的名次」。
+
+        有源（咕噜）的首页首条就是 2015 的老片、第 3 条是 2008 的钢铁侠，
+        而版面优先排序会把 pos=0 直接顶到首屏 —— 老片就占据了第一行。
+        这里先用年份序列判一次：逆序对超过 35% 就认为是乱序，按年份降序重排。
+        没年份的源判断不了，信任源站自己的顺序（多数站是按更新时间倒序）。
+        """
+        if not isinstance(lst, list) or len(lst) < 4:
+            return lst if isinstance(lst, list) else []
+        try:
+            times = [self._item_time(x) for x in lst]
+        except Exception:
+            return lst
+        known = [t for t in times if t and t[0]]
+        if len(known) < 4:
+            return lst
+        up = sum(1 for a, b in zip(known, known[1:]) if b > a)
+        if up <= max(1, int(len(known) * 0.35)):
+            return lst
+        try:
+            return sorted(lst, key=lambda x: tuple(-v for v in self._item_time(x)))
+        except Exception:
+            return lst
+
     def _uf_wait(self, timeout=3.0):
         """等后台把分类目录建完（最多 timeout 秒）；没人建就自己建。
 
@@ -16633,7 +16658,7 @@ class Spider(_BaseSpider):
         _rows = []
         for tag in tags:
             _got = box.get(tag) or {}
-            for _p, _it in enumerate((_got.get('list') or [])[:40]):
+            for _p, _it in enumerate(self._uf_ranked(_got.get('list'))[:40]):
                 if isinstance(_it, dict) and str(_it.get('vod_name') or '').strip():
                     _rows.append((0 if str(_it.get('vod_year') or '').strip() else 1,
                                   tag, _p, _it))
@@ -17333,7 +17358,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = ('移动云|联通云|天翼云', '夸克', '高码|4k', '腾讯|腾讯视频|qq|小腾', '蓝光', '1080|高清|超高清|超清')
+    KEYWORDS = ('移动云|联通云|天翼云', '夸克', '4k|高码|2160|UHD', '腾讯|腾讯视频|小腾|qq', '蓝光', '1080|超高清|高清|超清')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
@@ -18199,21 +18224,21 @@ def _uf_pick(name, words, title=''):
         return None
     t = str(title or '').strip().lower()
     if t and n == t:
-        return (4, len(t))
+        return (4, len(t), -1)
     best = None
-    for w in words:
+    for wi, w in enumerate(words):
         w2 = str(w or '').strip().lower()
         if not w2:
             continue
         if n == w2:
-            cand = (3, len(w2))
+            cand = (3, len(w2), wi)
         elif n.startswith(w2):
-            cand = (2, len(w2))
+            cand = (2, len(w2), wi)
         elif w2 in n:
-            cand = (1, len(w2))
+            cand = (1, len(w2), wi)
         else:
             continue
-        if best is None or cand > best:
+        if best is None or cand[:2] > best[:2]:
             best = cand
     return best
 
@@ -18284,13 +18309,16 @@ def _uf_catalog_new(self, force=False):
                 if one and (best is None or one > best[1]):
                     best = (key, one)
             if best:
-                rows.append((best[0], best[1][0], best[1][1], seq, cid))
+                # 第 4 项是命中词在词表里的下标：同强度同词长时按「你排的词表顺序」
+                # 决定谁先进名额，而不是按源站 class 返回的先后（否则词表顺序白排）。
+                rows.append((best[0], best[1][0], best[1][1],
+                             best[1][2] if len(best[1]) > 2 else -1, seq, cid))
         for key, _n, _w in self.UCATS:
             mine = [r for r in rows if r[0] == key]
             if not mine:
                 continue
-            mine.sort(key=lambda r: (-r[1], -r[2], r[3]))
-            tidmap[key][tag] = '|'.join(r[4] for r in mine[:cap])
+            mine.sort(key=lambda r: (-r[1], -r[2], r[3], r[4]))
+            tidmap[key][tag] = '|'.join(r[5] for r in mine[:cap])
     # 筛选表只取每个源的主栏目（第一段），避免两个栏目值域串味
     opts = {}
     for tag in self.ORDER:
