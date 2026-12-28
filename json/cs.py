@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN2026年12月27日
+# >>> tvtool 说明 BEGIN
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -16082,7 +16082,7 @@ class Spider(_BaseSpider):
     UF_PROBE_BUDGET = 4.5
     UCATS = (
         ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院')),
-        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
+        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
         ('doc', '纪录片', ('纪录', '记录')),
         ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '恐怖片', '国产老片', '冷门佳片', 'TOP250', '蓝光原盘')),
@@ -16504,8 +16504,9 @@ class Spider(_BaseSpider):
                              json.dumps(extend or {}, sort_keys=True, ensure_ascii=False))
         pgcache = self.__dict__.setdefault('_uf_pg', {})
         hit = pgcache.get(ck)
-        # UF_SW：刷新线程自己不受缓存约束，否则会自己命中自己、永远刷不动
-        if self.__dict__.get('_uf_pg_bypass') == ck:
+        # UF_SW：刷新线程自己不受缓存约束，否则会自己命中自己、永远刷不动。
+        # 用集合而不是单值：两个不同的页同时刷新时，单值会互相覆盖，先跑的那个白做。
+        if ck in (self.__dict__.get('_uf_pg_bypass') or ()):
             hit = None
         if hit:
             # 只「一个源」的合并结果不能缓存太久：用户下一次进来看不到别的源，
@@ -16517,24 +16518,33 @@ class Spider(_BaseSpider):
                 # 这一屏永远秒开，下次进来看到的是新的。关掉：UF_SW=False 即退回纯 TTL 缓存。
                 if (getattr(self, 'UF_SW', False) and age > ttl * 0.5
                         and not self.__dict__.get('_uf_pg_busy_' + ck)):
-                    self.__dict__['_uf_pg_busy_' + ck] = True
+                    # 全局只允许一个刷新线程：壳会逐个预取多个栏目，几页可能同时过半，
+                    # 不限流就是「几页 × 11 源」并发砸源站（每页的 NET_MAX 信号量互不相干）。
+                    _gl = self.__dict__.setdefault('_uf_pg_lock', threading.Lock())
+                    if _gl.acquire(False):
+                        self.__dict__['_uf_pg_busy_' + ck] = True
 
-                    def _uf_pg_refresh(ck=ck, ucat=ucat, pg=pg, extend=extend):
-                        try:
-                            time.sleep(1.2)   # 让前台这一屏的请求先跑完，别跟它抢 NET_MAX 的槽
-                            self.__dict__['_uf_pg_bypass'] = ck
+                        def _uf_pg_refresh(ck=ck, ucat=ucat, pg=pg, extend=extend, _gl=_gl):
                             try:
-                                self._uf_category(ucat, pg, extend)
+                                time.sleep(1.2)   # 让前台这一屏的请求先跑完，别跟它抢 NET_MAX 的槽
+                                _bp = self.__dict__.setdefault('_uf_pg_bypass', set())
+                                _bp.add(ck)
+                                try:
+                                    self._uf_category(ucat, pg, extend)
+                                finally:
+                                    _bp.discard(ck)
+                            except Exception as _e:
+                                _note('swallow', 'uf-pg-refresh', _e)
                             finally:
-                                self.__dict__.pop('_uf_pg_bypass', None)
-                        except Exception as _e:
-                            _note('swallow', 'uf-pg-refresh', _e)
-                        finally:
-                            self.__dict__.pop('_uf_pg_busy_' + ck, None)
+                                self.__dict__.pop('_uf_pg_busy_' + ck, None)
+                                try:
+                                    _gl.release()
+                                except Exception:
+                                    pass
 
-                    _th = threading.Thread(target=_uf_pg_refresh)
-                    _th.daemon = True
-                    _th.start()
+                        _th = threading.Thread(target=_uf_pg_refresh)
+                        _th.daemon = True
+                        _th.start()
                 return self._apply_badge(hit[1])
         box = {}
 
@@ -17302,7 +17312,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = ('移动云|天翼云|联通云', '高码|夸克|无限', '4k|2160|UHD', '腾讯|qq|小腾', '蓝光', '1080|超高清|高清')
+    KEYWORDS = ('移动云|联通云|天翼云', '夸克', '高码|4k|2160|uhd', '腾讯|腾讯视频|qq|小腾', '蓝光', '1080|高清|超清')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
@@ -18210,6 +18220,12 @@ def _uf_catalog_new(self, force=False):
     box = {}
 
     def work(tag, box):
+        # 首页 _tpl_pull 已经把各源 homeContent(True) 并发拉过一遍（11 源/5 秒），
+        # 5 分钟内直接吃那份结果，别再打一轮源站（影探/找剧 WAF 对重复请求很敏感）
+        _hit = (globals().get('_TPL_CACHE') or {}).get(tag)   # 老产物没有这个缓存也不许崩
+        if _hit and time.time() - _hit[0] < 300.0:
+            box[tag] = _hit[1]
+            return
         ob = self._src(tag)
         if ob is None:
             return
@@ -18287,6 +18303,24 @@ def _uf_catalog_new(self, force=False):
                             continue
                         bucket.setdefault(lab, {})[tag] = o.get('v')
     live = dict((k, dict(v)) for k, v in tidmap.items() if v)
+    # UF_CARRY（0.18.75）：本次没响应的源，沿用上一轮的栏目号，免得它一次超时就在
+    # 所有通用类下集体消失。只在「该源这次一点数据都没回来」时继承；它回来了但没这一类
+    # = 源真没有，绝不硬塞（否则会多出一个点进去空空的假栏目）。关掉：UF_CARRY=False。
+    _carry = 0
+    if getattr(self, 'UF_CARRY', True):
+        _ucs = dict((k, 1) for k, _n, _w in self.UCATS)
+        for _uc, _mp in (cat.get('tid') or {}).items():
+            if _uc not in _ucs:      # 配置里已删掉的通用类别给塞回来
+                continue
+            _tgt = live.setdefault(_uc, {})
+            for _tag, _cid in (_mp or {}).items():
+                if _tag in _tgt or _tag not in self.ORDER:
+                    continue
+                if isinstance(box.get(_tag), dict):
+                    continue
+                _tgt[_tag] = _cid
+                _carry += 1
+        live = dict((k, v) for k, v in live.items() if v)
     if opts or live:
         self._uf = {'at': now, 'opts': opts, 'tid': live,
                     'building': False, 'b_at': 0}
@@ -18294,7 +18328,8 @@ def _uf_catalog_new(self, force=False):
         self._uf = {'at': now - self.UF_TTL + 120.0, 'opts': {}, 'tid': {},
                     'building': False, 'b_at': 0}
     _note('uf-catalog', 'new',
-          '%d 类 / %d 源有事 / cap=%d' % (len(live), len(live and list(live.values())[0] or ()), cap))
+          '%d 类 / %d 源有事 / carry=%d / cap=%d'
+          % (len(live), len(live and list(live.values())[0] or ()), _carry, cap))
     return self._uf
 
 
