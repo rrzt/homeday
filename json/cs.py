@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# >>> tvtool 说明 BEGIN
+# >>> tvtool 说明 BEGIN2026年12月28日
 # ====================================================================
 # 本文件由 tvtool 合并生成。下面是「合了哪些源」和「常用开关」，
 # 改数值就能调行为，不用改逻辑。整段会在下次合并时被替换。
@@ -16082,7 +16082,7 @@ class Spider(_BaseSpider):
     UF_PROBE_BUDGET = 4.5
     UCATS = (
         ('movie', '电影', ('电影', '外语片', '好莱坞', '片库', '影片', '剧场版', '剧场', '华语热门', '家庭影院')),
-        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
+        ('tv', '电视剧', ('电视剧', '连续剧', '剧集', '国剧', '欧美剧', '韩剧', '港台剧', '美剧', '日剧', '泰剧', '海外剧', '大陆剧', '港剧', '台剧', '英剧', '俄剧')),
         ('variety', '综艺', ('综艺', '真人秀', '国综')),
         ('doc', '纪录片', ('纪录', '记录')),
         ('u1', '经典', ('经典', '邵氏武侠', '明星专辑', '恐怖片', '国产老片', '冷门佳片', 'TOP250', '蓝光原盘')),
@@ -16509,9 +16509,13 @@ class Spider(_BaseSpider):
         if ck in (self.__dict__.get('_uf_pg_bypass') or ()):
             hit = None
         if hit:
-            # 只「一个源」的合并结果不能缓存太久：用户下一次进来看不到别的源，
-            # 会以为永远只有一个源。给 20 秒重试窗口，够下一个源醒过来。
-            ttl = self.UF_PG_TTL if hit[2] >= 2 else 20.0
+            # 参与源越少的结果越不值钱，缓存也不能给太长时间（0.18.79）：
+            # 8 个源吃满 TTL；3~5 个源 2 分钟就重算；只有 1~2 个源 30 秒，
+            # 用户回看就触发重算。不这么分档的话「某次只回来 2 个源」会被锁 7 分钟，
+            # 表现出来就是「片忽然变少了」「2026 只剩两三部」。
+            _ns = int(hit[2] or 0)
+            ttl = (self.UF_PG_TTL if _ns >= 6
+                   else (120.0 if _ns >= 3 else 30.0))
             age = time.time() - hit[0]
             if age < ttl:
                 # UF_SW（0.18.76）：过了一半寿命就先给旧的、后台再刷一次（stale-while-revalidate）。
@@ -16622,22 +16626,33 @@ class Spider(_BaseSpider):
         for _k in list(cnt):
             cnt[_k] |= _idx_get(_k[0])
         items, seen = [], set()
+        # 两段式去重（0.18.79）：同一部剧在不同源「一边给年份、一边给空」时，旧 sig
+        # (base, year) 会当成两部（实测 145 条里 31 条重复）。改成先把有年份的全
+        # 收进来、再收没年份的，且没年份的同名片直接跳过 —— 一部剧只留一张卡，
+        # 而且留下的是带年份那张（排序里不会沉底）。
+        _rows = []
         for tag in tags:
-            got = box.get(tag) or {}
-            for _pos, it in enumerate((got.get('list') or [])[:40]):
-                if not isinstance(it, dict):
-                    continue
+            _got = box.get(tag) or {}
+            for _p, _it in enumerate((_got.get('list') or [])[:40]):
+                if isinstance(_it, dict) and str(_it.get('vod_name') or '').strip():
+                    _rows.append((0 if str(_it.get('vod_year') or '').strip() else 1,
+                                  tag, _p, _it))
+        _rows.sort(key=lambda r: r[0])
+        _seen_base = set()
+        for _ord, tag, _pos, it in _rows:
                 name = str(it.get('vod_name') or '').strip()
-                if not name:
-                    continue
-                sig = (self._base_name(name), str(it.get('vod_year') or ''))
+                base = self._base_name(name)
+                _yr = str(it.get('vod_year') or '')
+                sig = (base, _yr)
                 if sig in seen:
                     continue
+                if not _yr and base in _seen_base:
+                    continue
                 seen.add(sig)
+                _seen_base.add(base)
                 it = dict(it)
                 it['vod_id'] = self._enc_vid(tag, it.get('vod_id'))
                 _memo_title(it['vod_id'], name)
-                base = self._base_name(name)
                 _idx_put(base, [tag])
                 it['_uf_base'] = base
                 it['_uf_yr0'] = str(it.get('vod_year') or '')
@@ -16654,8 +16669,14 @@ class Spider(_BaseSpider):
         # 堆满一屏才轮到下一个（这些源 95% 的片没有日期，一级 key 全是 (0,0,0)）。
         idx = {id(x): i for i, x in enumerate(items)}
         try:
-            items.sort(key=lambda x: (tuple(-v for v in self._item_time(x)),
-                                      int(x.get('_uf_pos') or 0),
+            # 版面优先（0.18.80）：先「各源第 1 条、各源第 2 条…」交错，同一版面里新片在前。
+            # 原来年份排第一，某一年会把 40 条名额整个占满（实测 2026 占 51 条、
+            # 2025 只有 4 条被压到第 52 位之后，壳只看前 40 → 2025 的片等于消失）。
+            # 而多数源的第一页本身就是「从新到旧」，按版面交错相当于按各源自己的
+            # 新鲜度均匀铺开，各年份都能在前 40 里露面；无年份的片也只是在
+            # 「自己那个版面」内靠后，不会跨版面沉底。
+            items.sort(key=lambda x: (int(x.get('_uf_pos') or 0),
+                                      tuple(-v for v in self._item_time(x)),
                                       idx[id(x)]))
         except Exception as exc:
             _note('uf-sort', ucat, exc)
@@ -17312,7 +17333,7 @@ class Spider(_BaseSpider):
     # --- KISH_LINE_KW BEGIN ---
     # 线路关键词排序：每项一档，| 分隔同义词，越靠前越优先；空表 = 不启用。
     # 由 tvtool「线路」页写入，改完重启影视仓才能生效。
-    KEYWORDS = ('移动云|联通云|天翼云', '夸克', '高码|4k|2160|uhd', '腾讯|腾讯视频|qq|小腾', '蓝光', '1080|高清|超清')
+    KEYWORDS = ('移动云|联通云|天翼云', '夸克', '高码|4k', '腾讯|腾讯视频|qq|小腾', '蓝光', '1080|高清|超高清|超清')
     # --- KISH_LINE_KW END ---
 
     def _tag_of(self, item):
