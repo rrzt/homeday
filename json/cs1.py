@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源1
+# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源2
 # 由 baipiaoya.jar 的 com.github.catvod.spider.Mango 还原：
 #   常量全部经 S.d() 混淆（Base64 + 循环密钥 XOR），密钥取自 S 类唯一常量
 #   域名 / 路径 / 参数字段 / 频道表 / 筛选词表 均已离线解出
@@ -16,7 +16,7 @@
 #      直接返回 m3u8 直链；芒果 CDN 拒绝「带 Referer」和「完整 Chrome UA」，
 #      所以直链 header 只给短 UA 'Mozilla/5.0'
 #   5. 详情只拉 2 页（实测 2 页已覆盖全部集数），单请求超时降到 8s，防 ANR
-VERSION = 'v2.2'
+VERSION = 'v2.4'
 
 import base64
 import hashlib
@@ -379,6 +379,20 @@ class Spider(object):
                 'vod_play_from': self.NAME,
                 'vod_play_url': '#'.join(play),
             }
+            # 解析自检：把这条片子能不能拿到直链，直接写在内容简介末尾，
+            # 方便在壳里一眼看到是哪一步断了（确认无误后可删掉这段）
+            try:
+                probe = self._resolve('%s/b/%s/%s.html' % (self.WEB, cid, pid))
+                if probe:
+                    mark = '直链 OK（%d 字符）' % len(probe)
+                else:
+                    mark = '直链失败（%s）' % (getattr(self, '_last_resolve', '?') or '?')
+                vod['vod_content'] = (vod.get('vod_content') or '') + \
+                    '\n\n[解析自检] ' + mark
+            except Exception as e:
+                vod['vod_content'] = (vod.get('vod_content') or '') + \
+                    '\n\n[解析自检] 异常 ' + type(e).__name__
+
             return {'list': [vod]}
         except Exception:
             return {'list': []}
@@ -457,6 +471,7 @@ class Spider(object):
     # 与 jar 的 ParseHelper.resolve() 完全同源：同一个第三方解析接口 + 同一个 key。
     # 芒果直链必须「不带 Referer」，带 Referer 会被 CDN 判 400。
     PARSE_API = 'https://niubi.69mini.com/api?key=a8aedfa1837e55e413d615246ee1af91&url='
+    KEY = 'a8aedfa1837e55e413d615246ee1af91'
 
     def _page_of(self, did):
         did = str(did or '')
@@ -470,25 +485,65 @@ class Spider(object):
         return self.WEB
 
     def _resolve(self, page):
-        t = self._net(self.PARSE_API + _pct(page),
-                      {'User-Agent': 'Mozilla/5.0'}, timeout=12)
-        if not t:
-            return ''
-        try:
-            d = json.loads(t)
-        except Exception:
-            return ''
-        if str(d.get('code')) != '200':
-            return ''
-        u = str(d.get('url') or '')
-        return u if u.startswith('http') else ''
+        """调 jar 同款解析接口。四种调用形态依次尝试，兼容各壳的 requests 封装：
+           1) params + verify=False   2) params
+           3) 手拼 URL + verify=False  4) 手拼 URL
+        之所以要覆盖这么多种，是因为有的壳会对已编码的 URL 再做一次编码。
+        """
+        import json as _j
+        base = 'https://niubi.69mini.com/api'
+        hdr = {'User-Agent': 'Mozilla/5.0'}
+        hand = base + '?key=' + self.KEY + '&url=' + _pct(page)
+        tries = (
+            (base, {'params': {'key': self.KEY, 'url': page}, 'verify': False}),
+            (base, {'params': {'key': self.KEY, 'url': page}}),
+            (hand, {'verify': False}),
+            (hand, {}),
+        )
+        for _RQ2 in (self._rq(), None):
+            if _RQ2 is None:
+                break
+            for url, kw in tries:
+                try:
+                    r = _RQ2.get(url, headers=hdr, timeout=12, **kw)
+                    st = int(getattr(r, 'status_code', 0) or 0)
+                    if st and st != 200:
+                        continue
+                    t = getattr(r, 'text', None)
+                    if not t:
+                        try:
+                            t = r.content.decode('utf-8', 'ignore')
+                        except Exception:
+                            t = ''
+                    if not t:
+                        continue
+                    d = _j.loads(t)
+                    if str(d.get('code')) == '200':
+                        u = str(d.get('url') or '')
+                        if u.startswith('http'):
+                            # 接口给的是 http 明文；Android 9+ 默认禁明文，
+                            # 芒果 CDN 实测 https 同样可播，统一升到 https
+                            if u.startswith('http://'):
+                                u = 'https://' + u[7:]
+                            self._last_resolve = 'ok'
+                            return u
+                except Exception as e:
+                    self._last_resolve = '%s: %s' % (type(e).__name__, str(e)[:60])
+                    continue
+        if not getattr(self, '_last_resolve', ''):
+            self._last_resolve = 'no-rq'
+        return ''
+
+    @staticmethod
+    def _rq():
+        return _RQ
 
     def playerContent(self, flag, did, vipFlags=None):
         try:
             page = self._page_of(did)
             direct = self._resolve(page)
             if direct:
-                # parse=0 走直链。
+                # parse=0 走直链（已升 https）。
                 # 芒果 CDN 实测：带 Referer -> 400；完整 Chrome UA -> 400；
                 # 短 UA 或不带 UA -> 200。所以这里只给短 UA。
                 return {'parse': 0, 'url': direct, 'jx': 0,
