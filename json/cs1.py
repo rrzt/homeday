@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源2
+# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源
 # 由 baipiaoya.jar 的 com.github.catvod.spider.Mango 还原：
 #   常量全部经 S.d() 混淆（Base64 + 循环密钥 XOR），密钥取自 S 类唯一常量
 #   域名 / 路径 / 参数字段 / 频道表 / 筛选词表 均已离线解出
@@ -16,7 +16,7 @@
 #      直接返回 m3u8 直链；芒果 CDN 拒绝「带 Referer」和「完整 Chrome UA」，
 #      所以直链 header 只给短 UA 'Mozilla/5.0'
 #   5. 详情只拉 2 页（实测 2 页已覆盖全部集数），单请求超时降到 8s，防 ANR
-VERSION = 'v2.4'
+VERSION = 'v3.0'
 
 import base64
 import hashlib
@@ -379,19 +379,12 @@ class Spider(object):
                 'vod_play_from': self.NAME,
                 'vod_play_url': '#'.join(play),
             }
-            # 解析自检：把这条片子能不能拿到直链，直接写在内容简介末尾，
-            # 方便在壳里一眼看到是哪一步断了（确认无误后可删掉这段）
-            try:
-                probe = self._resolve('%s/b/%s/%s.html' % (self.WEB, cid, pid))
-                if probe:
-                    mark = '直链 OK（%d 字符）' % len(probe)
-                else:
-                    mark = '直链失败（%s）' % (getattr(self, '_last_resolve', '?') or '?')
-                vod['vod_content'] = (vod.get('vod_content') or '') + \
-                    '\n\n[解析自检] ' + mark
-            except Exception as e:
-                vod['vod_content'] = (vod.get('vod_content') or '') + \
-                    '\n\n[解析自检] 异常 ' + type(e).__name__
+            # 版本自证：只拼一行版本号，不发任何网络请求。
+            # 之前用「解析自检」实时探测，每进一次详情页就多打一次解析接口，
+            # 现在播放链路已验证可用，改成零开销的版本标记，方便在壳里
+            # 确认装的是哪一版（排查时最怕分不清"改了没生效"还是"缓存"）。
+            vod['vod_content'] = (vod.get('vod_content') or '') + \
+                '\n\n[Mango ' + VERSION + ']'
 
             return {'list': [vod]}
         except Exception:
