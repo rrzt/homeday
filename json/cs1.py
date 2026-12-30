@@ -1,39 +1,26 @@
 # -*- coding: utf-8 -*-
-# csp_Mango v2 -- Mango TV (mgtv.com) web-API spider for TVBox/\u5f71\u89c6\u4ed3
-# Rebuilt from baipiaoya.jar / com.github.catvod.spider.Mango.
+# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源
+# 由 baipiaoya.jar 的 com.github.catvod.spider.Mango 还原：
+#   常量全部经 S.d() 混淆（Base64 + 循环密钥 XOR），密钥取自 S 类唯一常量
+#   域名 / 路径 / 参数字段 / 频道表 / 筛选词表 均已离线解出
 #
-# v2 \u517c\u5bb9\u6027\u6539\u9020\uff08\u9488\u5bf9"\u52a0\u8f7d\u540e\u95ea\u9000"\uff09\uff1a
-#   1. \u5168\u6587\u4ef6\u7eaf ASCII\uff0c\u4e2d\u6587\u4e00\u5f8b \\uXXXX \u8f6c\u4e49 \u2014\u2014 \u58f3\u6309 GBK/latin-1 \u8bfb\u4e5f\u4e0d\u4f1a SyntaxError
-#   2. \u4e0d\u786c\u4f9d\u8d56 urllib.request\uff1a\u4f18\u5148\u7528\u58f3\u5185\u7f6e requests(verify=False)\uff0c
-#      \u6ca1\u6709\u5219\u9000\u56de urllib + \u5173\u95ed\u8bc1\u4e66\u6821\u9a8c\uff0c\u4e24\u8005\u90fd\u62ff\u4e0d\u5230\u5c31\u8fd4\u56de\u7a7a\u4e32\u800c\u4e0d\u662f\u629b\u5f02\u5e38
-#   3. \u516d\u4e2a\u63a5\u53e3\u65b9\u6cd5\u5404\u81ea try \u515c\u5e95\uff0c\u4efb\u4f55\u5185\u90e8\u5f02\u5e38\u90fd\u8fd4\u56de\u5408\u6cd5\u7a7a\u7ed3\u6784\uff0c\u7edd\u4e0d\u5192\u6ce1\u5230\u58f3
-#   4. \u8be6\u60c5\u53ea\u62c9 2 \u9875\uff08\u5b9e\u6d4b 2 \u9875\u5373\u53ef\u8986\u76d6\u5168\u90e8\u96c6\u6570\uff09\uff0c\u5355\u8bf7\u6c42\u8d85\u65f6\u964d\u5230 10s
-VERSION = 'v2'
+# v2.1 相对 v1 的改动（定位依据见交付说明）：
+#   1. 网络层只用壳注入的 requests(verify=False)，彻底不走 urllib 的 HTTPS
+#      —— v1 的闪退是 urllib 的 TLS 握手在壳里崩在 native 层，try 抓不住
+#   2. requests 请求失败直接返回空串，不再降级到 urllib
+#      —— 降级会把同一条不稳定路径放回来；只有壳完全没有 requests 时才用 urllib
+#   3. 六个接口方法各自 try 兜底，内部异常一律返回合法空结构
+#   4. init 的 extend、categoryContent 的 pg 做类型收敛（v1 里对 dict 调 .strip()、
+#      对空串调 int() 都会抛异常且无保护）
+#   5. 详情只拉 2 页（实测 2 页已覆盖全部集数），单请求超时降到 8s，防 ANR
+VERSION = 'v2.1'
 
-try:
-    import json as _json
-except Exception:
-    _json = None
-
-try:
-    import hashlib as _hashlib
-except Exception:
-    _hashlib = None
-
-try:
-    import re as _re
-except Exception:
-    _re = None
-
-try:
-    import time as _time
-except Exception:
-    _time = None
-
-try:
-    import random as _random
-except Exception:
-    _random = None
+import base64
+import hashlib
+import json
+import random
+import re
+import time
 
 try:
     import requests as _RQ
@@ -62,7 +49,7 @@ def _qs(pairs):
 
 
 class Spider(object):
-    NAME = '\u8292\u679c'
+    NAME = '芒果'
     VERSION = VERSION
 
     API_LIST = 'https://pianku.api.mgtv.com/rider/list/pcweb/v3'
@@ -70,16 +57,20 @@ class Spider(object):
     API_SEARCH = 'https://mobileso.bz.mgtv.com/pc/search/v2'
     WEB = 'https://www.mgtv.com'
 
+    # 频道：jar 的 <clinit> 只留了 1/2/3/10 四个，全部实测有效
     CHANNELS = [
-        ('1', '\u7efc\u827a'), ('2', '\u7535\u89c6\u5267'), ('3', '\u7535\u5f71'), ('10', '\u5c11\u513f'),
+        ('1', '综艺'), ('2', '电视剧'), ('3', '电影'), ('10', '少儿'),
     ]
 
+    # 筛选：只有 year / sort 是可验证透传的
+    # （area / kind / edition 在 jar 里走数字映射表，映射表仍在未解出的密文里，
+    #   实测中文直传返回 0 条，故不提供）
     FKEYS = [
-        ('year', '\u5e74\u4ee3', [('\u5168\u90e8', 'all'), ('2026', '2026'), ('2025', '2025'),
+        ('year', '年代', [('全部', 'all'), ('2026', '2026'), ('2025', '2025'),
                           ('2024', '2024'), ('2023', '2023'), ('2022', '2022'),
                           ('2021', '2021'), ('2020', '2020'), ('2019', '2019'),
                           ('2018', '2018'), ('2017', '2017'), ('2016', '2016')]),
-        ('sort', '\u6392\u5e8f', [('\u6700\u70ed', 'c1'), ('\u6700\u65b0', 'c2')]),
+        ('sort', '排序', [('最热', 'c1'), ('最新', 'c2')]),
     ]
 
     def __init__(self):
@@ -92,7 +83,7 @@ class Spider(object):
             self.extend = ''
         return None
 
-    # ------------------------------------------------------------ \u7f51\u7edc
+    # ------------------------------------------------------------ 网络
     @staticmethod
     def _net(url, headers=None, timeout=10):
         h = {'User-Agent': UA_PC, 'Referer': 'https://www.mgtv.com/'}
@@ -101,15 +92,21 @@ class Spider(object):
                 h.update(headers)
         except Exception:
             pass
+
+        # 首选：壳注入的 requests，走壳自己的 TLS 栈
         if _RQ is not None:
             try:
                 r = _RQ.get(url, headers=h, timeout=timeout, verify=False)
-                if int(r.status_code) == 200:
+                if int(getattr(r, 'status_code', 0) or 0) == 200:
                     return r.text or ''
             except Exception:
                 pass
+            return ''   # 失败即空，不降级 urllib
+
+        # 兜底：壳完全没有 requests 时才用 urllib（此时别无选择）
         try:
             import urllib.request as _ur
+            ctx = None
             try:
                 import ssl as _ssl
                 ctx = _ssl._create_unverified_context()
@@ -129,33 +126,30 @@ class Spider(object):
             return ''
 
     @classmethod
-    def _json(cls, url, headers=None, timeout=10):
+    def _json_of(cls, url, headers=None, timeout=10):
         t = cls._net(url, headers, timeout)
-        if not t or _json is None:
+        if not t:
             return {}
         try:
-            d = _json.loads(t)
+            d = json.loads(t)
             return d if isinstance(d, dict) else {}
         except Exception:
             return {}
 
     @staticmethod
     def _md5(s):
-        if _hashlib is None:
-            return ''
         try:
-            return _hashlib.md5(str(s).encode('utf-8')).hexdigest()
+            return hashlib.md5(str(s).encode('utf-8')).hexdigest()
         except Exception:
             return ''
 
     @staticmethod
     def _clean(s):
         s = str(s or '')
-        if _re is not None:
-            try:
-                s = _re.sub(r'<[^>]+>', '', s)
-            except Exception:
-                pass
+        try:
+            s = re.sub(r'<[^>]+>', '', s)
+        except Exception:
+            pass
         return s.replace('\u00a0', ' ').strip()
 
     @classmethod
@@ -165,18 +159,17 @@ class Spider(object):
         if isinstance(rc, dict):
             txt = rc.get('text') or ''
         elif isinstance(rc, str) and rc:
-            if _json is not None:
-                try:
-                    txt = (_json.loads(rc) or {}).get('text') or ''
-                except Exception:
-                    txt = ''
+            try:
+                txt = (json.loads(rc) or {}).get('text') or ''
+            except Exception:
+                txt = ''
         up = it.get('updateInfo') or ''
         out = cls._clean(txt)
         if out and up:
             out += ' '
         return (out + cls._clean(up)).strip()
 
-    # ------------------------------------------------------------ \u9996\u9875
+    # ------------------------------------------------------------ 首页
     def homeContent(self, filter=False):
         classes = [{'type_id': str(t), 'type_name': str(n)}
                    for t, n in self.CHANNELS]
@@ -195,7 +188,7 @@ class Spider(object):
     def homeVideoContent(self):
         return {'list': []}
 
-    # ------------------------------------------------------------ \u5206\u7c7b
+    # ------------------------------------------------------------ 分类
     def categoryContent(self, tid, pg, filter=False, extend=None):
         try:
             pg_i = int(str(pg).strip() or 1)
@@ -211,12 +204,12 @@ class Spider(object):
                 ('pn', str(pg_i)), ('pc', '80'), ('hudong', '1'),
                 ('_support', '10000000'),
                 ('year', ext.get('year') or 'all'),
-                ('sort', ext.get('sort') or 'c1'),
+                ('sort', ext.get('sort') or 'c1'),   # c1 = 接口默认（最热）
                 ('chargeInfo', 'a1'), ('kind', 'all'), ('area', 'all'),
                 ('edition', 'all'), ('feature', 'all'), ('fitAge', 'all'),
             ]
-            d = self._json(self.API_LIST + '?' + _qs(q),
-                           {'X-Forwarded-For': '123.151.100.1'})
+            d = self._json_of(self.API_LIST + '?' + _qs(q),
+                              {'X-Forwarded-For': '123.151.100.1'})
             data = d.get('data') or {}
             if not isinstance(data, dict):
                 data = {}
@@ -254,7 +247,7 @@ class Spider(object):
             return {'list': [], 'page': pg_i, 'pagecount': pg_i,
                     'limit': 80, 'total': 0}
 
-    # ------------------------------------------------------------ \u8be6\u60c5
+    # ------------------------------------------------------------ 详情
     def detailContent(self, ids):
         try:
             arr = ids if isinstance(ids, list) else [ids]
@@ -265,14 +258,17 @@ class Spider(object):
                 cid, pid = key, ''
             if not pid:
                 pid = cid
+
+            # episode/list 的 size 不可靠（实测 size=50 回 75 条且跨页重复），
+            # 拉前 2 页按「第N集」集号去重即可覆盖全部集数
             eps = []
             total = 0
             seen = {}
-            for pg in (1, 2):
-                q = [('page', str(pg)), ('size', '50'), ('video_id', pid),
+            for p in (1, 2):
+                q = [('page', str(p)), ('size', '50'), ('video_id', pid),
                      ('_support', '10000000')]
-                d = self._json(self.API_EPISODE + '?' + _qs(q),
-                               {'User-Agent': UA_MB}, timeout=8)
+                d = self._json_of(self.API_EPISODE + '?' + _qs(q),
+                                  {'User-Agent': UA_MB}, timeout=8)
                 data = d.get('data') or {}
                 if not isinstance(data, dict):
                     data = {}
@@ -287,23 +283,19 @@ class Spider(object):
                     if not isinstance(e, dict):
                         continue
                     u = str(e.get('url') or '')
-                    mm = None
-                    if _re is not None:
-                        try:
-                            mm = _re.search(r'/b/(\d+)/(\d+)\.html', u)
-                        except Exception:
-                            mm = None
+                    try:
+                        mm = re.search(r'/b/(\d+)/(\d+)\.html', u)
+                    except Exception:
+                        mm = None
                     if not mm:
                         continue
-                    lab = e.get('t4') or e.get('t3') or ''
-                    lab = self._clean(lab)
+                    lab = self._clean(e.get('t4') or e.get('t3') or '')
                     idx = 0
-                    if _re is not None:
-                        try:
-                            mi = _re.match(r'^\u7b2c\s*(\d+)\s*\u96c6$', lab)
-                            idx = int(mi.group(1)) if mi else 0
-                        except Exception:
-                            idx = 0
+                    try:
+                        mi = re.match(r'^第\s*(\d+)\s*集$', lab)
+                        idx = int(mi.group(1)) if mi else 0
+                    except Exception:
+                        idx = 0
                     if idx and idx in seen:
                         continue
                     if idx:
@@ -315,6 +307,7 @@ class Spider(object):
             if any(e['idx'] for e in eps):
                 eps.sort(key=lambda x: (x['idx'] == 0, x['idx']))
 
+            # 播放页取标题/图/简介（必须移动 UA 才有 __INITIAL_STATE__）
             page = ''
             if cid:
                 page = self._net('%s/b/%s/%s.html' % (self.WEB, cid, pid),
@@ -322,13 +315,13 @@ class Spider(object):
             title = ''
             pic = ''
             content = ''
-            if page and _re is not None and _json is not None:
+            if page:
                 try:
-                    m = _re.search(
+                    m = re.search(
                         r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})</script>',
-                        page, _re.S)
+                        page, re.S)
                     if m:
-                        st = _json.loads(m.group(1))
+                        st = json.loads(m.group(1))
                         info = (st.get('playPage') or {}).get('videoinfo') or {}
                         if isinstance(info, dict):
                             title = self._clean(info.get('clipName') or
@@ -345,20 +338,17 @@ class Spider(object):
                     pass
             if not title:
                 title = eps[0]['lab'] if eps else ''
-                if _re is not None:
-                    try:
-                        title = _re.sub(
-                            r'\s*\u7b2c\s*\d+\s*[\u96c6\u671f]\s*$', '',
-                            title).strip()
-                    except Exception:
-                        pass
+                try:
+                    title = re.sub(r'\s*第\s*\d+\s*[集期]\s*$', '',
+                                   title).strip()
+                except Exception:
+                    pass
+
             play = []
             for e in eps:
                 play.append('%s$%s_%s' % (e['lab'], e['cid'], e['pid']))
-            if not play and cid:
-                play.append('\u6b63\u7247$%s_%s' % (cid, pid))
             if not play:
-                play.append('\u6b63\u7247$%s_%s' % (cid, pid))
+                play.append('正片$%s_%s' % (cid, pid))
             vod = {
                 'vod_id': key,
                 'vod_name': title or key,
@@ -372,8 +362,10 @@ class Spider(object):
         except Exception:
             return {'list': []}
 
-    # ------------------------------------------------------------ \u641c\u7d22
+    # ------------------------------------------------------------ 搜索
     def _sign(self, q, pn, did, ts, nonce):
+        # 常量顺序：did, timestamp, signVersion, signNonce, q, pn, pc, corr
+        # 盐取自 jar：cf03b95969454cb6bcb388762459354d
         s = '%s|%s|%s|%s|%s|%s|1' % (did, ts, '1', nonce, q, pn)
         return self._md5(s + '|cf03b95969454cb6bcb388762459354d')
 
@@ -384,20 +376,17 @@ class Spider(object):
             except Exception:
                 pg_i = 1
             q = self._clean(key)
-            if _time is None or _random is None:
-                return {'list': [], 'page': pg_i, 'pagecount': pg_i,
-                        'limit': 10, 'total': 0}
-            did = self._md5('%s%d' % (q, _time.time()))[:32]
-            ts = _time.strftime('%Y-%m-%dT%H:%M:%SZ', _time.gmtime())
-            nonce = self._md5('%f%d' % (_random.random(),
-                                        _random.randint(1, 10 ** 8)))[:16]
+            did = self._md5('%s%d' % (q, time.time()))[:32]
+            ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            nonce = self._md5('%f%d' % (random.random(),
+                                        random.randint(1, 10 ** 8)))[:16]
             prm = [
                 ('did', did), ('timestamp', ts), ('signVersion', '1'),
                 ('signNonce', nonce), ('q', q), ('pn', str(pg_i)),
                 ('pc', '10'), ('corr', '1'), ('_support', '10000000'),
                 ('signature', self._sign(q, str(pg_i), did, ts, nonce)),
             ]
-            d = self._json(self.API_SEARCH + '?' + _qs(prm))
+            d = self._json_of(self.API_SEARCH + '?' + _qs(prm))
             data = d.get('data') or {}
             if not isinstance(data, dict):
                 data = {}
@@ -415,11 +404,9 @@ class Spider(object):
                     for s in srcs:
                         if not isinstance(s, dict):
                             continue
-                        u = str(s.get('url') or '')
-                        if _re is None:
-                            break
                         try:
-                            mm = _re.search(r'/b/(\d+)/(\d+)\.html', u)
+                            mm = re.search(r'/b/(\d+)/(\d+)\.html',
+                                           str(s.get('url') or ''))
                         except Exception:
                             mm = None
                         if mm:
@@ -445,11 +432,11 @@ class Spider(object):
             return {'list': [], 'page': 1, 'pagecount': 1,
                     'limit': 10, 'total': 0}
 
-    # ------------------------------------------------------------ \u64ad\u653e
+    # ------------------------------------------------------------ 播放
     def playerContent(self, flag, did, vipFlags=None):
+        # 与 jar 同策略：不自解直链，把播放页交给客户端嗅探
         try:
             did = str(did or '')
-            page = ''
             if '://' in did:
                 page = did
             elif '_' in did:
