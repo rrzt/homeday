@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源
+# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源1
 # 由 baipiaoya.jar 的 com.github.catvod.spider.Mango 还原：
 #   常量全部经 S.d() 混淆（Base64 + 循环密钥 XOR），密钥取自 S 类唯一常量
 #   域名 / 路径 / 参数字段 / 频道表 / 筛选词表 均已离线解出
@@ -12,8 +12,11 @@
 #   3. 六个接口方法各自 try 兜底，内部异常一律返回合法空结构
 #   4. init 的 extend、categoryContent 的 pg 做类型收敛（v1 里对 dict 调 .strip()、
 #      对空串调 int() 都会抛异常且无保护）
+#   6. 播放改走 jar 同款解析接口（ParseHelper.resolve 的同源地址），
+#      直接返回 m3u8 直链；芒果 CDN 拒绝「带 Referer」和「完整 Chrome UA」，
+#      所以直链 header 只给短 UA 'Mozilla/5.0'
 #   5. 详情只拉 2 页（实测 2 页已覆盖全部集数），单请求超时降到 8s，防 ANR
-VERSION = 'v2.1'
+VERSION = 'v2.2'
 
 import base64
 import hashlib
@@ -248,6 +251,25 @@ class Spider(object):
                     'limit': 80, 'total': 0}
 
     # ------------------------------------------------------------ 详情
+    def _ep_label(self, e):
+        """集名：电影的 t4 是时长（91:34），剧集类的 t4 才是「第N集」"""
+        t4 = self._clean(e.get('t4') or '')
+        t3 = self._clean(e.get('t3') or '')
+        t1 = self._clean(e.get('t1') or '')
+        try:
+            if t4 and re.match(r'^\d{1,3}:\d{2}(:\d{2})?$', t4):
+                return '正片', 1                    # 时长 -> 单集电影
+            mi = re.match(r'^第\s*(\d+)\s*集$', t4)
+            if mi:
+                return t4, int(mi.group(1))         # 剧集
+        except Exception:
+            pass
+        if t4 and len(t4) <= 16:
+            return t4, 0                            # 预告/花絮等
+        if t1 and t1 not in ('0', '1') and not t1.isdigit():
+            return t1, 0
+        return (t3 or '正片')[:16], 0
+
     def detailContent(self, ids):
         try:
             arr = ids if isinstance(ids, list) else [ids]
@@ -264,6 +286,7 @@ class Spider(object):
             eps = []
             total = 0
             seen = {}
+            seen_pid = {}
             for p in (1, 2):
                 q = [('page', str(p)), ('size', '50'), ('video_id', pid),
                      ('_support', '10000000')]
@@ -289,15 +312,13 @@ class Spider(object):
                         mm = None
                     if not mm:
                         continue
-                    lab = self._clean(e.get('t4') or e.get('t3') or '')
-                    idx = 0
-                    try:
-                        mi = re.match(r'^第\s*(\d+)\s*集$', lab)
-                        idx = int(mi.group(1)) if mi else 0
-                    except Exception:
-                        idx = 0
+                    lab, idx = self._ep_label(e)
+                    pid_key = mm.group(2)
+                    if pid_key in seen_pid:
+                        continue
                     if idx and idx in seen:
                         continue
+                    seen_pid[pid_key] = 1
                     if idx:
                         seen[idx] = 1
                     eps.append({'idx': idx, 'lab': lab,
@@ -433,21 +454,47 @@ class Spider(object):
                     'limit': 10, 'total': 0}
 
     # ------------------------------------------------------------ 播放
-    def playerContent(self, flag, did, vipFlags=None):
-        # 与 jar 同策略：不自解直链，把播放页交给客户端嗅探
+    # 与 jar 的 ParseHelper.resolve() 完全同源：同一个第三方解析接口 + 同一个 key。
+    # 芒果直链必须「不带 Referer」，带 Referer 会被 CDN 判 400。
+    PARSE_API = 'https://niubi.69mini.com/api?key=a8aedfa1837e55e413d615246ee1af91&url='
+
+    def _page_of(self, did):
+        did = str(did or '')
+        if '://' in did:
+            return did
+        if '_' in did:
+            cid, pid = did.split('_', 1)
+            return '%s/b/%s/%s.html' % (self.WEB, cid, pid or '1')
+        if did:
+            return '%s/b/%s/1.html' % (self.WEB, did)
+        return self.WEB
+
+    def _resolve(self, page):
+        t = self._net(self.PARSE_API + _pct(page),
+                      {'User-Agent': 'Mozilla/5.0'}, timeout=12)
+        if not t:
+            return ''
         try:
-            did = str(did or '')
-            if '://' in did:
-                page = did
-            elif '_' in did:
-                cid, pid = did.split('_', 1)
-                page = '%s/b/%s/%s.html' % (self.WEB, cid, pid or '1')
-            elif did:
-                page = '%s/b/%s/1.html' % (self.WEB, did)
-            else:
-                page = self.WEB
-            return {'parse': 1, 'url': page, 'jx': 1,
-                    'header': {'User-Agent': UA_MB,
-                               'Referer': 'https://www.mgtv.com/'}}
+            d = json.loads(t)
         except Exception:
-            return {'parse': 0, 'url': '', 'jx': 0, 'header': ''}
+            return ''
+        if str(d.get('code')) != '200':
+            return ''
+        u = str(d.get('url') or '')
+        return u if u.startswith('http') else ''
+
+    def playerContent(self, flag, did, vipFlags=None):
+        try:
+            page = self._page_of(did)
+            direct = self._resolve(page)
+            if direct:
+                # parse=0 走直链。
+                # 芒果 CDN 实测：带 Referer -> 400；完整 Chrome UA -> 400；
+                # 短 UA 或不带 UA -> 200。所以这里只给短 UA。
+                return {'parse': 0, 'url': direct, 'jx': 0,
+                        'header': {'User-Agent': 'Mozilla/5.0'}}
+            # 解析接口不可用时退化为「交客户端嗅探」，不再要求外部解析
+            return {'parse': 1, 'url': page, 'jx': 0,
+                    'header': {'User-Agent': UA_MB}}
+        except Exception:
+            return {'parse': 1, 'url': '', 'jx': 0, 'header': ''}
