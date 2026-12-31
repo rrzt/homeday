@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.19.1）
+"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.19.3）
 
 来源：baipiaoya.jar  Lcom/github/catvod/spider/Mango;
 常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）
@@ -524,7 +524,7 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
           'note': '静态还原，未联网自证（本机出口被目标路径拒绝）'}}
 
 NAME = 'Mango'
-VERSION = '0.19.1'
+VERSION = '0.19.3'
 
 
 def _qs(s):
