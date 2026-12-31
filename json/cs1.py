@@ -1,27 +1,21 @@
 # -*- coding: utf-8 -*-
-"""AppHT  ——  tvtool 解析 JAR 还原器生成（0.21.0）
+"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.22.0）
 
-来源：spider-tbox-20261202f.jar  Lcom/github/catvod/spider/AppHT;
-站点类型：私有签名协议（threepart）
-公钥：RSA-1024（来自类常量，可解析出 n/e）
-报文：AES 封包 + protobuf（请求）/ protobuf（响应）
-host：运行时从下发配置取（https://az1-1456692500.cos.ap-guangzhou.myqcloud.com/az1.txt）
+来源：baipiaoya.jar  Lcom/github/catvod/spider/Mango;
+常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）
+置信度：从 jar 还原：数组路径、集名、搜索签名；联网验过：分页
 
-TODO: host 运行时优先从下发配置取，配置挂了可用 SPEC["hosts"]["main"]
+待核（生成时就标出来的，不是事后补的）：
+  - 搜索签名按字典序 & k=v + salt 静态还原，未经联网验证
+  - search 为静态还原，未经联网验证
 
-这类源与「私有 JSON 接口源」的区别：常量是明文的，但**每次请求都要现算签名**，
-且请求体是 protobuf。所以不能照 B1 的 GET 模板套，必须带着加密内核一起发。
-改动优先看 SPEC；SPEC 里的密钥候选是从常量池按形态抽的，若某个站换了名称，
-重新跑一次还原即可。
-
-自检顺序（出问题时按这个查）：
-1. 分类能不能出来 —— 出来说明 host 与明文 GET 通路正常
-2. 列表能不能出来 —— 出来说明三签名与 AES 封包都对
-3. 详情有没有剧集 —— 说明 protobuf 字段编号对
-4. 播放能不能出直链 —— 说明解析接口通
+栏目名取自 jar 字节码指令流里成对的「频道号+中文名」，并已逐个 channelId 实探有数据；改 SPEC["channels"] 可覆盖。
 """
 
+import hashlib
 import json
+import random
+import re
 import time
 
 try:
@@ -29,562 +23,523 @@ try:
 except Exception:
     _RQ = None
 
-VERSION = '0.21.0'
-
-SPEC = {'name': 'AppHT',
- 'class': 'Lcom/github/catvod/spider/AppHT;',
- 'jar': 'spider-tbox-20261202f.jar',
- 'kind': 'sigp',
- 'style': 'threepart',
- 'ua': 'okhttp/3.12.1',
- 'hosts': {'main': 'http://43.241.18.119:18004',
-           'config': 'https://az1-1456692500.cos.ap-guangzhou.myqcloud.com/az1.txt'},
- 'sign': {'pub': 'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCfb1zXXFdNP2sI2q2AWkrZ+PcKF9qCGZt5cnNWgKInqxMdoJRmXz6I2ihzoEJBfnAcY9QCho23XiPLiaeIasvMxnH1CaxUbmqb9MGncx1Qn8CrwphL9pp9UGINHs2jp2R8kBTD84I2MXEEmaLaRSJwoHZWqllNYlDaL0E4EmWDNwIDAQAB',
-          'pub_bits': 1024,
-          'body_key': 'V04XQZNYRWN6T0JODZFIAG5CTZB3PT0=',
-          'iv': 'OC1A06E197EF10CF3F6058CA7A803B5E',
-          'cbc_key': 'ed5fdsgucxumegqa',
-          'vapp': '7002',
-          'sig_key': 'sig',
-          'rand_key': 'random_str',
-          'ts_key': 'timestamp',
-          'sig2_key': 'sig2',
-          'sig3_key': 'sig3',
-          'cut': 8,
-          'rand_len': 16,
-          'body_cut': 20},
- 'wire': {'wrap': 3, 'items': 1, 'pagecount': 9999},
- 'fields': {'list': {'id': 3,
-                     'name': 5,
-                     'pic': 2,
-                     'remark': 13,
-                     'page_size': 21,
-                     'order_param': 'vodOrderBy',
-                     'order_default': '最新',
-                     'filter_map': {'地区': 'vodArea',
-                                    '语言': 'vodLang',
-                                    '类型': 'vodClass',
-                                    '年份': 'vodYear'}},
-            'detail': {'id_param': 'id',
-                       'cover': 2,
-                       'content': 4,
-                       'lines': 29,
-                       'episodes': {'items': 1, 'name': 2, 'id': 4, 'line_name': 3, 'from': 10}},
-            'search': {'key_param': 'searchKeys', 'page_size': 21},
-            'play': {'id_param': 'playUrl', 'url': 3}},
- 'paths': {'category': '/api/v3/drama/getCategory?orderBy=type_id',
-           'list': '/api/proto/v5/drama/category',
-           'detail': '/api/proto/v5/drama/getDetail',
-           'search': '/api/proto/v5/drama/search',
-           'play': '/api/proto/v5/videoUsableUrl',
-           'zone': '/api/v5/find/app/zone'},
- 'device': {'country': 'CN',
-            'cpuId': 'MT6893Z%2FCZA',
-            'facturer': 'pkg',
-            'resolution': '1080x2272',
-            'mac': '02%3A00%3A00%3A00%3A00%3A00',
-            'abid': '397',
-            'model': 'M2012K11AC',
-            'plat': 'android',
-            'dpi': '440',
-            'net': '1',
-            'lang': 'zh',
-            'density': '2.75',
-            'cpu': 'arm64-v8a',
-            'chid': '10000',
-            'carrier': '%E8%81%94%E9%80%9A',
-            'vOs': '11',
-            'tenantId': 'vApp'},
- 'meta': {'pkg': 'com.djlxxl.xcydzkj', 'app': '河豚', 'ver': '7.0.0.2'},
- 'categories': [{'id': 21,
-                 'name': '电影',
-                 'converUrl': '{"class":"\\u559c\\u5267,\\u7231\\u60c5,\\u6050\\u6016,\\u52a8\\u4f5c,\\u79d1\\u5e7b,\\u5267\\u60c5,\\u6218\\u4e89,\\u8b66\\u532a,\\u72af\\u7f6a,\\u52a8\\u753b,\\u5947\\u5e7b,\\u6b66\\u4fa0,\\u5192\\u9669,\\u67aa\\u6218,\\u6050\\u6016,\\u60ac\\u7591,\\u60ca\\u609a,\\u7ecf\\u5178,\\u9752\\u6625,\\u6587\\u827a,\\u5fae\\u7535\\u5f71,\\u53e4\\u88c5,\\u5386\\u53f2,\\u8fd0\\u52a8,\\u519c\\u6751,\\u513f\\u7ae5,\\u7f51\\u7edc\\u7535\\u5f71","area":"\\u5927\\u9646,\\u9999\\u6e2f,\\u53f0\\u6e7e,\\u7f8e\\u56fd,\\u6cd5\\u56fd,\\u82f1\\u56fd,\\u65e5\\u672c,\\u97e9\\u56fd,\\u5fb7\\u56fd,\\u6cf0\\u56fd,\\u5370\\u5ea6,\\u610f\\u5927\\u5229,\\u897f\\u73ed\\u7259,\\u52a0\\u62ff\\u5927,\\u5176\\u4ed6","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u6cd5\\u8bed,\\u5fb7\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"\\u738b\\u5b9d\\u5f3a,\\u9ec4\\u6e24,\\u5468\\u8fc5,\\u5468\\u51ac\\u96e8,\\u8303\\u51b0\\u51b0,\\u9648\\u5b66\\u51ac,\\u9648\\u4f1f\\u9706,\\u90ed\\u91c7\\u6d01,\\u9093\\u8d85,\\u6210\\u9f99,\\u845b\\u4f18,\\u6797\\u6b63\\u82f1,\\u5f20\\u5bb6\\u8f89,\\u6881\\u671d\\u4f1f,\\u5f90\\u5ce5,\\u90d1\\u607a,\\u5434\\u5f66\\u7956,\\u5218\\u5fb7\\u534e,\\u5468\\u661f\\u9a70,\\u6797\\u9752\\u971e,\\u5468\\u6da6\\u53d1,\\u674e\\u8fde\\u6770,\\u7504\\u5b50\\u4e39,\\u53e4\\u5929\\u4e50,\\u6d2a\\u91d1\\u5b9d,\\u59da\\u6668,\\u502a\\u59ae,\\u9ec4\\u6653\\u660e,\\u5f6d\\u4e8e\\u664f,\\u6c64\\u552f,\\u9648\\u5c0f\\u6625","director":"\\u51af\\u5c0f\\u521a,\\u5f20\\u827a\\u8c0b,\\u5434\\u5b87\\u68ee,\\u9648\\u51ef\\u6b4c,\\u5f90\\u514b,\\u738b\\u5bb6\\u536b,\\u59dc\\u6587,\\u5468\\u661f\\u9a70,\\u674e\\u5b89","state":"\\u6b63\\u7247,\\u9884\\u544a\\u7247,\\u82b1\\u7d6e","version":"\\u9ad8\\u6e05\\u7248,\\u5267\\u573a\\u7248,\\u62a2\\u5148\\u7248,OVA,TV,\\u5f71\\u9662\\u7248","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 22,
-                 'name': '剧集',
-                 'converUrl': '{"class":"\\u53e4\\u88c5,\\u6218\\u4e89,\\u9752\\u6625\\u5076\\u50cf,\\u559c\\u5267,\\u5bb6\\u5ead,\\u72af\\u7f6a,\\u52a8\\u4f5c,\\u5947\\u5e7b,\\u5267\\u60c5,\\u5386\\u53f2,\\u7ecf\\u5178,\\u4e61\\u6751,\\u60c5\\u666f,\\u5546\\u6218,\\u7f51\\u5267,\\u5176\\u4ed6","area":"\\u5185\\u5730,\\u97e9\\u56fd,\\u9999\\u6e2f,\\u53f0\\u6e7e,\\u65e5\\u672c,\\u7f8e\\u56fd,\\u6cf0\\u56fd,\\u82f1\\u56fd,\\u65b0\\u52a0\\u5761,\\u5176\\u4ed6","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"\\u738b\\u5b9d\\u5f3a,\\u80e1\\u6b4c,\\u970d\\u5efa\\u534e,\\u8d75\\u4e3d\\u9896,\\u5218\\u6d9b,\\u5218\\u8bd7\\u8bd7,\\u9648\\u4f1f\\u9706,\\u5434\\u5947\\u9686,\\u9646\\u6bc5,\\u5510\\u5ae3,\\u5173\\u6653\\u5f64,\\u5b59\\u4fea,\\u674e\\u6613\\u5cf0,\\u5f20\\u7ff0,\\u674e\\u6668,\\u8303\\u51b0\\u51b0,\\u6797\\u5fc3\\u5982,\\u6587\\u7ae0,\\u9a6c\\u4f0a\\u740d,\\u4f5f\\u5927\\u4e3a,\\u5b59\\u7ea2\\u96f7,\\u9648\\u5efa\\u658c,\\u674e\\u5c0f\\u7490","director":"\\u5f20\\u7eaa\\u4e2d,\\u674e\\u5c11\\u7ea2,\\u5218\\u6c5f,\\u5b54\\u7b19,\\u5f20\\u9ece,\\u5eb7\\u6d2a\\u96f7,\\u9ad8\\u5e0c\\u5e0c,\\u80e1\\u73ab,\\u8d75\\u5b9d\\u521a,\\u90d1\\u6653\\u9f99","state":"\\u6b63\\u7247,\\u9884\\u544a\\u7247,\\u82b1\\u7d6e","version":"\\u9ad8\\u6e05\\u7248,\\u5267\\u573a\\u7248,\\u62a2\\u5148\\u7248,OVA,TV,\\u5f71\\u9662\\u7248","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 25,
-                 'name': '动漫',
-                 'converUrl': '{"class":"\\u60c5\\u611f,\\u79d1\\u5e7b,\\u70ed\\u8840,\\u63a8\\u7406,\\u641e\\u7b11,\\u5192\\u9669,\\u841d\\u8389,\\u6821\\u56ed,\\u52a8\\u4f5c,\\u673a\\u6218,\\u8fd0\\u52a8,\\u6218\\u4e89,\\u5c11\\u5e74,\\u5c11\\u5973,\\u793e\\u4f1a,\\u539f\\u521b,\\u4eb2\\u5b50,\\u76ca\\u667a,\\u52b1\\u5fd7,\\u5176\\u4ed6","area":"\\u56fd\\u4ea7,\\u65e5\\u672c,\\u6b27\\u7f8e,\\u5176\\u4ed6","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"","director":"","state":"","version":"TV\\u7248,\\u7535\\u5f71\\u7248,OVA\\u7248,\\u771f\\u4eba\\u7248","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 26,
-                 'name': '综艺',
-                 'converUrl': '{"class":"\\u9009\\u79c0,\\u60c5\\u611f,\\u8bbf\\u8c08,\\u64ad\\u62a5,\\u65c5\\u6e38,\\u97f3\\u4e50,\\u7f8e\\u98df,\\u7eaa\\u5b9e,\\u66f2\\u827a,\\u751f\\u6d3b,\\u6e38\\u620f\\u4e92\\u52a8,\\u8d22\\u7ecf,\\u6c42\\u804c","area":"\\u5185\\u5730,\\u6e2f\\u53f0,\\u65e5\\u97e9,\\u6b27\\u7f8e","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"\\u4f55\\u7085,\\u6c6a\\u6db5,\\u8c22\\u5a1c,\\u5468\\u7acb\\u6ce2,\\u9648\\u9c81\\u8c6b,\\u5b5f\\u975e,\\u674e\\u9759,\\u6731\\u519b,\\u6731\\u4e39,\\u534e\\u5c11,\\u90ed\\u5fb7\\u7eb2,\\u6768\\u6f9c","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 27,
-                 'name': '短剧',
-                 'converUrl': '{"class":"\\u91cd\\u751f\\u6c11\\u56fd,\\u7a7f\\u8d8a\\u5e74\\u4ee3,\\u73b0\\u4ee3\\u8a00\\u60c5,\\u53cd\\u8f6c\\u723d\\u6587,\\u5973\\u604b\\u603b\\u88c1,\\u95ea\\u5a5a\\u79bb\\u5a5a,\\u90fd\\u5e02\\u8111\\u6d1e,\\u53e4\\u88c5\\u4ed9\\u4fa0,\\u5176\\u5b83","area":"","lang":"","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 28,
-                 'name': '漫剧',
-                 'converUrl': '{"class":"","area":"","lang":"","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 29,
-                 'name': '直播',
-                 'converUrl': '{"class":"","area":"","lang":"","year":"","star":"","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'},
-                {'id': 30,
-                 'name': '纪录片',
-                 'converUrl': '{"class":"","area":"\\u5927\\u9646,\\u9999\\u6e2f,\\u53f0\\u6e7e,\\u7f8e\\u56fd,\\u6cd5\\u56fd,\\u82f1\\u56fd,\\u65e5\\u672c,\\u97e9\\u56fd,\\u5fb7\\u56fd,\\u6cf0\\u56fd,\\u5370\\u5ea6,\\u610f\\u5927\\u5229,\\u897f\\u73ed\\u7259,\\u52a0\\u62ff\\u5927,\\u5176\\u4ed6","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u6cd5\\u8bed,\\u5fb7\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'}],
- 'todo': ['host 运行时优先从下发配置取，配置挂了可用 SPEC["hosts"]["main"]'],
- 'verified': {'items': 21, 'cats': 8, 'first_keys': [1, 2, 3, 4, 5, 7, 9, 10, 12, 13, 14, 15]}}
-
-# ------------------------------------------------------------------ base64
-
-_B64C = ('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/')
-
-
-def b64encode(raw):
-    """标准 base64 编码（带 = 补齐）。raw: bytes -> str"""
-    if not isinstance(raw, (bytes, bytearray)):
-        raw = raw.encode('utf-8')
-    out = []
-    n = len(raw)
-    i = 0
-    while i + 2 < n:
-        a, b, c = raw[i], raw[i + 1], raw[i + 2]
-        out.append(_B64C[a >> 2])
-        out.append(_B64C[((a & 3) << 4) | (b >> 4)])
-        out.append(_B64C[((b & 15) << 2) | (c >> 6)])
-        out.append(_B64C[c & 63])
-        i += 3
-    rest = n - i
-    if rest == 1:
-        a = raw[i]
-        out.append(_B64C[a >> 2])
-        out.append(_B64C[(a & 3) << 4])
-        out.append('==')
-    elif rest == 2:
-        a, b = raw[i], raw[i + 1]
-        out.append(_B64C[a >> 2])
-        out.append(_B64C[((a & 3) << 4) | (b >> 4)])
-        out.append(_B64C[(b & 15) << 2])
-        out.append('=')
-    return ''.join(out)
-
-
-def b64decode(s):
-    """标准 base64 解码（容忍换行/空格/缺补齐）。str -> bytes"""
-    if isinstance(s, (bytes, bytearray)):
-        s = s.decode('ascii', 'ignore')
-    s = ''.join(c for c in str(s) if c in _B64C or c == '=')
-    s = s.rstrip('=')
-    out = bytearray()
-    buf = 0
-    bits = 0
-    for c in s:
-        buf = (buf << 6) | _B64C.index(c)
-        bits += 6
-        if bits >= 8:
-            bits -= 8
-            out.append((buf >> bits) & 255)
-    return bytes(out)
-
-
-def hexlify(raw):
-    """bytes -> 小写 hex 串（对应 Java 的 String.format("%02x")）"""
-    if not isinstance(raw, (bytes, bytearray)):
-        raw = raw.encode('utf-8')
-    return ''.join('%02x' % b for b in raw)
-
-
-def unhexlify(s):
-    """hex 串 -> bytes（忽略非 hex 字符）"""
-    s = ''.join(c for c in str(s) if c in '0123456789abcdefABCDEF')
-    if len(s) % 2:
-        s = s[:-1]
-    return bytes(int(s[i:i + 2], 16) for i in range(0, len(s), 2))
-
-
-# --------------------------------------------------------------------- AES
-
-_SBOX = [
-    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
-    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
-    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
-    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
-    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
-    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
-    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
-    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
-    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
-    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
-    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
-    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
-]
-_INV_SBOX = [0] * 256
-for _i, _v in enumerate(_SBOX):
-    _INV_SBOX[_v] = _i
-_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c, 0xd8, 0xab, 0x4d]
-
-
-def _xtime(a):
-    a <<= 1
-    if a & 0x100:
-        a = (a ^ 0x1b) & 0xff
-    return a
-
-
-def _mul(a, b):
-    """GF(2^8) 乘法"""
-    r = 0
-    for _ in range(8):
-        if b & 1:
-            r ^= a
-        b >>= 1
-        a = _xtime(a)
-    return r
-
-
-def _expand_key(key):
-    """密钥扩展。key: bytes(16/24/32) -> (轮密钥 words 列表, 轮数)"""
-    nk = len(key) // 4
-    if nk not in (4, 6, 8):
-        raise ValueError('AES key 长度必须是 16/24/32 字节，收到 %d' % len(key))
-    nr = nk + 6
-    w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
-    for i in range(nk, 4 * (nr + 1)):
-        t = list(w[i - 1])
-        if i % nk == 0:
-            t = t[1:] + t[:1]
-            t = [_SBOX[b] for b in t]
-            t[0] ^= _RCON[i // nk - 1]
-        elif nk > 6 and i % nk == 4:
-            t = [_SBOX[b] for b in t]
-        w.append([w[i - nk][j] ^ t[j] for j in range(4)])
-    return w, nr
-
-
-def _add_round_key(s, w, rnd):
-    for c in range(4):
-        for r in range(4):
-            s[r][c] ^= w[rnd * 4 + c][r]
-
-
-def _encrypt_block(block, w, nr):
-    s = [[block[r + 4 * c] for c in range(4)] for r in range(4)]
-    _add_round_key(s, w, 0)
-    for rnd in range(1, nr + 1):
-        for r in range(4):
-            for c in range(4):
-                s[r][c] = _SBOX[s[r][c]]
-        for r in range(1, 4):
-            s[r] = s[r][r:] + s[r][:r]
-        if rnd != nr:
-            for c in range(4):
-                a0, a1, a2, a3 = s[0][c], s[1][c], s[2][c], s[3][c]
-                s[0][c] = _mul(a0, 2) ^ _mul(a1, 3) ^ a2 ^ a3
-                s[1][c] = a0 ^ _mul(a1, 2) ^ _mul(a2, 3) ^ a3
-                s[2][c] = a0 ^ a1 ^ _mul(a2, 2) ^ _mul(a3, 3)
-                s[3][c] = _mul(a0, 3) ^ a1 ^ a2 ^ _mul(a3, 2)
-        _add_round_key(s, w, rnd)
-    return bytes(s[r][c] for c in range(4) for r in range(4))
-
-
-def _decrypt_block(block, w, nr):
-    s = [[block[r + 4 * c] for c in range(4)] for r in range(4)]
-    _add_round_key(s, w, nr)
-    for rnd in range(nr - 1, -1, -1):
-        for r in range(1, 4):
-            s[r] = s[r][-r:] + s[r][:-r]
-        for r in range(4):
-            for c in range(4):
-                s[r][c] = _INV_SBOX[s[r][c]]
-        _add_round_key(s, w, rnd)
-        if rnd != 0:
-            for c in range(4):
-                a0, a1, a2, a3 = s[0][c], s[1][c], s[2][c], s[3][c]
-                s[0][c] = _mul(a0, 14) ^ _mul(a1, 11) ^ _mul(a2, 13) ^ _mul(a3, 9)
-                s[1][c] = _mul(a0, 9) ^ _mul(a1, 14) ^ _mul(a2, 11) ^ _mul(a3, 13)
-                s[2][c] = _mul(a0, 13) ^ _mul(a1, 9) ^ _mul(a2, 14) ^ _mul(a3, 11)
-                s[3][c] = _mul(a0, 11) ^ _mul(a1, 13) ^ _mul(a2, 9) ^ _mul(a3, 14)
-    return bytes(s[r][c] for c in range(4) for r in range(4))
-
-
-def _pkcs7(data, bs=16):
-    n = bs - len(data) % bs
-    return data + bytes([n]) * n
-
-
-def _unpkcs7(data, bs=16):
-    if not data:
-        return data
-    n = data[-1]
-    if 1 <= n <= bs and len(data) >= n and data[-n:] == bytes([n]) * n:
-        return data[:-n]
-    return data
-
-
-def _as_bytes(v):
-    return v.encode('utf-8') if isinstance(v, str) else bytes(v)
-
-
-def aes_ecb_encrypt(data, key, pad=True):
-    """AES-ECB 加密。data/key 可为 str 或 bytes。pad=False 时 data 必须是块对齐。"""
-    data = _as_bytes(data)
-    w, nr = _expand_key(_as_bytes(key))
-    if pad:
-        data = _pkcs7(data)
-    elif len(data) % 16:
-        raise ValueError('数据长度不是 16 的倍数')
-    return b''.join(_encrypt_block(data[i:i + 16], w, nr) for i in range(0, len(data), 16))
-
-
-def aes_ecb_decrypt(data, key, unpad=True):
-    """AES-ECB 解密。"""
-    data = _as_bytes(data)
-    w, nr = _expand_key(_as_bytes(key))
-    if len(data) % 16:
-        raise ValueError('密文长度不是 16 的倍数')
-    out = b''.join(_decrypt_block(data[i:i + 16], w, nr) for i in range(0, len(data), 16))
-    return _unpkcs7(out) if unpad else out
-
-
-def aes_cbc_encrypt(data, key, iv=None, pad=True):
-    """AES-CBC 加密。iv 为空时用 key 本身（AppHT 的 aesCbcHex 就是 IV=key）。"""
-    data = _as_bytes(data)
-    key = _as_bytes(key)
-    iv = _as_bytes(iv) if iv is not None else key
-    w, nr = _expand_key(key)
-    if pad:
-        data = _pkcs7(data)
-    elif len(data) % 16:
-        raise ValueError('数据长度不是 16 的倍数')
-    prev = iv[:16].ljust(16, b'\x00')
-    out = []
-    for i in range(0, len(data), 16):
-        blk = bytes(a ^ b for a, b in zip(data[i:i + 16], prev))
-        prev = _encrypt_block(blk, w, nr)
-        out.append(prev)
-    return b''.join(out)
-
-
-def aes_cbc_decrypt(data, key, iv=None, unpad=True):
-    """AES-CBC 解密。"""
-    data = _as_bytes(data)
-    key = _as_bytes(key)
-    iv = _as_bytes(iv) if iv is not None else key
-    w, nr = _expand_key(key)
-    if len(data) % 16:
-        raise ValueError('密文长度不是 16 的倍数')
-    prev = iv[:16].ljust(16, b'\x00')
-    out = []
-    for i in range(0, len(data), 16):
-        blk = data[i:i + 16]
-        out.append(bytes(a ^ b for a, b in zip(_decrypt_block(blk, w, nr), prev)))
-        prev = blk
-    out = b''.join(out)
-    return _unpkcs7(out) if unpad else out
-
-
-# --------------------------------------------------------------------- RSA
-# 只做「公钥加密」，因为 jar 里只放公钥。私钥不在客户端，没法也不需要解。
-
-def _der_tlv(buf, pos=0):
-    """读一个 DER TLV，返回 (tag, content_start, content_len, next_pos)"""
-    tag = buf[pos]
-    pos += 1
-    ln = buf[pos]
-    pos += 1
-    if ln & 0x80:
-        n = ln & 0x7f
-        ln = 0
-        for _ in range(n):
-            ln = (ln << 8) | buf[pos]
-            pos += 1
-    return tag, pos, ln, pos + ln
-
-
-def rsa_parse_public_key(spki_der):
-    """解析 X.509 SubjectPublicKeyInfo，返回 (n, e) 两个大整数。
-
-    spki_der: bytes（= Java 里 X509EncodedKeySpec 的那个 byte[]）。
-    结构：SEQUENCE { SEQUENCE { OID, NULL }, BIT STRING { SEQUENCE { INTEGER n, INTEGER e } } }
-    """
-    tag, p, ln, _ = _der_tlv(spki_der, 0)          # 外层 SEQUENCE
-    if tag != 0x30:
-        raise ValueError('不是 DER SEQUENCE')
-    tag2, p2, ln2, p2end = _der_tlv(spki_der, p)   # AlgorithmIdentifier
-    p = p2end
-    tag3, p3, ln3, _ = _der_tlv(spki_der, p)       # BIT STRING
-    if tag3 != 0x03:
-        raise ValueError('找不到 BIT STRING')
-    p3 += 1                                        # 跳过 unused-bits 字节
-    tag4, p4, ln4, _ = _der_tlv(spki_der, p3)      # 内层 SEQUENCE(RSAPublicKey)
-    tag5, p5, ln5, _ = _der_tlv(spki_der, p4)      # INTEGER n
-    n = int.from_bytes(spki_der[p5:p5 + ln5], 'big')
-    tag6, p6, ln6, _ = _der_tlv(spki_der, p5 + ln5)  # INTEGER e
-    e = int.from_bytes(spki_der[p6:p6 + ln6], 'big')
-    return n, e
-
-
-def rsa_public_key_from_b64(b64key):
-    """从 jar 里那种 base64 公钥串解析出 (n, e)。"""
-    return rsa_parse_public_key(b64decode(b64key))
-
-
-def rsa_encrypt_pkcs1(data, n, e, seed=None):
-    """RSA/ECB/PKCS1Padding 加密。返回定长密文字节。
-
-    EM = 0x00 || 0x02 || PS(非零随机, >=8) || 0x00 || M
-    对应 Java 的 Cipher.getInstance("RSA/ECB/PKCS1Padding")。
-    """
-    data = _as_bytes(data)
-    k = (n.bit_length() + 7) // 8
-    if len(data) > k - 11:
-        raise ValueError('明文过长：%d > %d' % (len(data), k - 11))
-    ps_len = k - 3 - len(data)
-    if seed is None:
-        # 不用 import os：产物是内嵌的，靠 __import__ 在任何 CPython 里都能取到
-        _os = __import__('os')
-        ps = bytes((b or 1) for b in _os.urandom(ps_len))
-    else:
-        ps = bytes((b or 1) for b in (seed * ps_len)[:ps_len])
-    em = b'\x00\x02' + ps + b'\x00' + data
-    m = int.from_bytes(em, 'big')
-    c = pow(m, e, n)
-    return c.to_bytes(k, 'big')
-
-
-def rsa_encrypt_b64(data, b64key, seed=None):
-    """一步到位：base64 公钥 + 明文 -> base64 密文（jar 里 rsaEncrypt 的行为）"""
-    n, e = rsa_public_key_from_b64(b64key)
-    return b64encode(rsa_encrypt_pkcs1(data, n, e, seed=seed))
-
-
-# --------------------------------------------------------------- protobuf
-# 只做 varint 与 length-delimited 两种线型，够覆盖私有客户端的公共参数封包。
-
-def pb_varint(n):
-    """整数 -> varint bytes（支持负数按 64 位补码，和 Java 的 long 一致）"""
-    if n < 0:
-        n += 1 << 64
-    out = bytearray()
-    while True:
-        b = n & 0x7f
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            return bytes(out)
-
-
-def pb_int(field, n):
-    """写一个 varint 字段（wire type 0）"""
-    return pb_varint((field << 3) | 0) + pb_varint(n)
-
-
-def pb_bytes(field, val):
-    """写一个 length-delimited 字段（wire type 2）"""
-    b = _as_bytes(val)
-    return pb_varint((field << 3) | 2) + pb_varint(len(b)) + b
-
-
-def pb_parse(buf):
-    """解析 protobuf，返回 {field: [value, ...]}。
-
-    值类型：wire 0 -> int，wire 2 -> bytes。wire 5/1 按 4/8 字节原样返回 bytes。
-    遇到线型 3/4（已废弃的 group）就停止，不抛异常。
-    """
-    buf = _as_bytes(buf)
-    out = {}
-    i = 0
-    n = len(buf)
-    while i < n:
-        key = 0
-        shift = 0
-        while True:
-            if i >= n:
-                return out
-            b = buf[i]
-            i += 1
-            key |= (b & 0x7f) << shift
-            shift += 7
-            if not b & 0x80:
-                break
-        field = key >> 3
-        wire = key & 7
-        if wire == 0:
-            v = 0
-            shift = 0
-            while True:
-                if i >= n:
-                    return out
-                b = buf[i]
-                i += 1
-                v |= (b & 0x7f) << shift
-                shift += 7
-                if not b & 0x80:
-                    break
-            if v >= (1 << 63):
-                v -= 1 << 64
-            out.setdefault(field, []).append(v)
-        elif wire == 2:
-            ln = 0
-            shift = 0
-            while True:
-                if i >= n:
-                    return out
-                b = buf[i]
-                i += 1
-                ln |= (b & 0x7f) << shift
-                shift += 7
-                if not b & 0x80:
-                    break
-            out.setdefault(field, []).append(buf[i:i + ln])
-            i += ln
-        elif wire == 5:
-            out.setdefault(field, []).append(buf[i:i + 4])
-            i += 4
-        elif wire == 1:
-            out.setdefault(field, []).append(buf[i:i + 8])
-            i += 8
-        else:
-            return out
-    return out
-
-
-def pb_first(buf, field, default=None):
-    """取某个字段的第一个值（对应 jar 里的 first(map, i)）"""
-    vals = pb_parse(buf).get(field)
-    if not vals:
-        return default
-    return vals[0]
-
-
-def pb_all(buf, field):
-    """取某个字段的全部值（对应 jar 里的 all(map, i)）"""
-    return pb_parse(buf).get(field) or []
-
-
-def to_text(v, default=''):
-    """bytes/int 统一转字符串，解析响应字段时天天要用"""
-    if v is None:
-        return default
-    if isinstance(v, (bytes, bytearray)):
-        try:
-            return v.decode('utf-8')
-        except Exception:
-            return default
-    return str(v)
-
-
-
-def _rnd(n):
-    """对应 jar 里的 randomStr：n-1 个随机字符 + 结尾一个 '='。"""
-    cs = '1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
-    _os = __import__('os')
-    raw = _os.urandom(n)
-    return ''.join(cs[b % 62] for b in raw[:max(0, n - 1)]) + '='
+SPEC = {'schema': 'tvtool.rev.spec/1',
+ 'source': {'class': 'Lcom/github/catvod/spider/Mango;',
+            'name': 'Mango',
+            'jar': 'baipiaoya.jar'},
+ 'crypto': {'algo': 'base64+xor', 'key': 'Bpy#7f3a9c21e58d04b6', 'const_hit': '415/425'},
+ 'todo': ['搜索签名按字典序 & k=v + salt 静态还原，未经联网验证', 'search 为静态还原，未经联网验证'],
+ 'iface': {'list': {'url': 'https://pianku.api.mgtv.com/rider/list/pcweb/v3',
+                    'params': [['platform', 'pcweb'],
+                               ['channelId', 'all'],
+                               ['pc', '80'],
+                               ['hudong', '1'],
+                               ['_support', '10000000'],
+                               ['year', 'all'],
+                               ['sort', 'c1'],
+                               ['chargeInfo', 'a1'],
+                               ['kind', 'all'],
+                               ['area', 'all'],
+                               ['edition', 'all'],
+                               ['feature', 'all'],
+                               ['fitAge', 'all']],
+                    'from': 'dex+const-chain(probe)'},
+           'detail': {'url': 'https://pcweb.api.mgtv.com/episode/list',
+                      'params': [['page', '1'],
+                                 ['size', '50'],
+                                 ['video_id', ''],
+                                 ['_support', '10000000']],
+                      'from': 'dex+const-chain'},
+           'search': {'url': 'https://mobileso.bz.mgtv.com/pc/search/v2',
+                      'params': [],
+                      'from': 'dex'},
+           'web': 'https://www.mgtv.com',
+           'others': ['https://pianku.api.mgtv.com',
+                      'https://m.mgtv.com',
+                      'https://pcweb.api.mgtv.com',
+                      'https://www.mgtv.com',
+                      'https://mobileso.bz.mgtv.com/pc/search/v2?',
+                      'http://']},
+ 'resp': {'array': 'data.hitDocs',
+          'map': {'id': 'playPartId',
+                  'id2': 'clipId',
+                  'name': 'title',
+                  'pic': 'img',
+                  'content': 'desc',
+                  'remarks': 'updateInfo',
+                  'year': 'year'},
+          'from': {'array': 'dex',
+                   'map': {'id': 'dex',
+                           'id2': 'dex',
+                           'name': 'dex',
+                           'pic': 'dex',
+                           'content': 'dex',
+                           'remarks': 'dex',
+                           'year': 'dex'},
+                   'map_missing': ['content(desc)']},
+          'seen_keys': ['clipId', 'playPartId', 'title', 'img', 'zhihuScore', 'year'],
+          'extras': ['zhihuScore']},
+ 'paging': {'page': 'pn',
+            'size': 'pc',
+            'size_val': '80',
+            'more': 'hasMore',
+            'total': 'totalHits',
+            'from': 'probe'},
+ 'channels': {'items': [['2', '电视剧'],
+                        ['3', '电影'],
+                        ['1', '综艺'],
+                        ['50', '动漫'],
+                        ['10', '少儿'],
+                        ['51', '纪录片'],
+                        ['115', '教育']],
+              'from': 'probe+dex',
+              'verified': True,
+              'name_from': 'dex'},
+ 'filters': {'by_tid': {'2': [['chargeInfo',
+                               '付费类型',
+                               [['全部', 'all'], ['免费', 'b1'], ['vip', 'b2']]],
+                              ['sort', '排序', [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2']]],
+                              ['year',
+                               '年代',
+                               [['全部', 'all'],
+                                ['2026', '2026'],
+                                ['2025', '2025'],
+                                ['2024', '2024'],
+                                ['2023', '2023'],
+                                ['2022', '2022'],
+                                ['2021', '2021'],
+                                ['2020', '2020'],
+                                ['2019', '2019']]],
+                              ['kind',
+                               '类型',
+                               [['全部', 'a1'],
+                                ['年代剧', '3116'],
+                                ['爱情', '3094'],
+                                ['都市', '3093'],
+                                ['青春', '3003'],
+                                ['奇幻', '3092'],
+                                ['军旅', '3091'],
+                                ['武侠', '3090'],
+                                ['古装', '148'],
+                                ['科幻', '3088'],
+                                ['传奇', '3086'],
+                                ['家庭', '3007'],
+                                ['历史', '3085'],
+                                ['仙侠', '3084'],
+                                ['喜剧', '3005'],
+                                ['革命', '3083'],
+                                ['悬疑', '3002'],
+                                ['民国', '3153'],
+                                ['现实', '3082'],
+                                ['乡村', '3010'],
+                                ['权谋', '3080'],
+                                ['商战', '3078'],
+                                ['逆袭', '3077'],
+                                ['神话', '3076']]]],
+                        '3': [['chargeInfo',
+                               '付费类型',
+                               [['全部', 'all'], ['vip', 'b2'], ['免费', 'b1'], ['付费点播', 'b4']]],
+                              ['sort',
+                               '排序',
+                               [['全部', 'all'], ['最热', 'c2'], ['最新', 'c1'], ['知乎高分', 'c4']]],
+                              ['year',
+                               '年代',
+                               [['全部', 'all'],
+                                ['2026', '2026'],
+                                ['2025', '2025'],
+                                ['2024', '2024'],
+                                ['2023', '2023'],
+                                ['2022', '2022'],
+                                ['2021', '2021'],
+                                ['2020', '2020'],
+                                ['2019', '2019'],
+                                ['2018', '2018'],
+                                ['2017', '2017'],
+                                ['2015', '2015'],
+                                ['2014', '2014']]],
+                              ['kind',
+                               '类型',
+                               [['全部', 'a1'],
+                                ['经典', '3098'],
+                                ['爱情', '175'],
+                                ['喜剧', '176'],
+                                ['青春', '39'],
+                                ['奇幻', '3027'],
+                                ['剧情', '3028'],
+                                ['科幻', '178'],
+                                ['动作', '177'],
+                                ['励志', '34'],
+                                ['古装', '35'],
+                                ['犯罪', '3097'],
+                                ['悬疑', '3029'],
+                                ['冒险', '3099']]],
+                              ['edition',
+                               '版本',
+                               [['全部', 'a1'], ['院线大片', '182'], ['独播影院', '183']]],
+                              ['area', '地区', [['全部', 'a1'], ['内地', '27'], ['中国香港', '3036']]]],
+                        '1': [['chargeInfo',
+                               '付费类型',
+                               [['全部', 'all'], ['vip', 'b2'], ['免费', 'b1'], ['VIP用券', 'b3']]],
+                              ['sort', '排序', [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2']]],
+                              ['year',
+                               '年代',
+                               [['全部', 'all'],
+                                ['2025', '2025'],
+                                ['2024', '2024'],
+                                ['2023', '2023'],
+                                ['2022', '2022'],
+                                ['2021', '2021'],
+                                ['2020', '2020'],
+                                ['2019', '2019'],
+                                ['更早', '1989e']]],
+                              ['kind',
+                               '类型',
+                               [['全部', 'a1'],
+                                ['竞技', '174'],
+                                ['音乐', '8'],
+                                ['推理', '3075'],
+                                ['生活', '9'],
+                                ['情感', '7'],
+                                ['旅游', '170'],
+                                ['播客', '3157'],
+                                ['文化', '3143'],
+                                ['美食', '3011'],
+                                ['语言', '3152'],
+                                ['亲子', '179'],
+                                ['游戏', '3144'],
+                                ['演唱会', '4'],
+                                ['表演', '180']]]],
+                        '50': [['chargeInfo',
+                                '付费类型',
+                                [['全部', 'all'], ['vip', 'b2'], ['免费', 'b1'], ['付费点播', 'b4']]],
+                               ['sort',
+                                '排序',
+                                [['全部', 'all'], ['最热', 'c2'], ['最新', 'c1'], ['知乎高分', 'c4']]],
+                               ['year',
+                                '年代',
+                                [['全部', 'all'],
+                                 ['2026', '2026'],
+                                 ['2025', '2025'],
+                                 ['2024', '2024'],
+                                 ['2023', '2023'],
+                                 ['2022', '2022'],
+                                 ['2021', '2021'],
+                                 ['2020', '2020'],
+                                 ['2019', '2019'],
+                                 ['2018', '2018'],
+                                 ['2017', '2017'],
+                                 ['2016', '2016'],
+                                 ['2015', '2015'],
+                                 ['2014', '2014'],
+                                 ['2013', '2013'],
+                                 ['2012', '2012'],
+                                 ['2011', '2011'],
+                                 ['2010', '2010'],
+                                 ['2009', '2009'],
+                                 ['2008', '2008'],
+                                 ['2007', '2007'],
+                                 ['2006', '2006'],
+                                 ['2005', '2005'],
+                                 ['2000-2009', '2009t2000'],
+                                 ['90年代', '1990s']]],
+                               ['kind',
+                                '类型',
+                                [['全部', 'a1'],
+                                 ['经典', '71'],
+                                 ['恋爱', '84'],
+                                 ['冒险', '87'],
+                                 ['魔法', '64'],
+                                 ['青春', '63'],
+                                 ['搞笑', '62'],
+                                 ['玄幻', '3150'],
+                                 ['武侠', '195'],
+                                 ['科幻', '90'],
+                                 ['悬疑', '3112']]]],
+                        '10': [['chargeInfo',
+                                '付费类型',
+                                [['全部', 'all'], ['免费', 'b1'], ['vip', 'b2']]],
+                               ['sort', '排序', [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2']]],
+                               ['year',
+                                '年代',
+                                [['全部', 'all'],
+                                 ['2026', '2026'],
+                                 ['2025', '2025'],
+                                 ['2024', '2024'],
+                                 ['2023', '2023'],
+                                 ['2022', '2022'],
+                                 ['2021', '2021'],
+                                 ['2020', '2020'],
+                                 ['2019', '2019']]],
+                               ['kind',
+                                '类型',
+                                [['全部', 'a1'],
+                                 ['科幻', '90'],
+                                 ['儿歌', '184'],
+                                 ['冒险', '87'],
+                                 ['益智', '83'],
+                                 ['机甲', '3104'],
+                                 ['竞技', '88'],
+                                 ['搞笑', '62'],
+                                 ['励志', '194'],
+                                 ['早教', '3101']]],
+                               ['fitAge',
+                                '适龄',
+                                [['全部', 'a1'],
+                                 ['7–10岁', '76'],
+                                 ['0–3岁', '74'],
+                                 ['4–6岁', '75'],
+                                 ['11–14岁', '77']]]],
+                        '51': [['chargeInfo',
+                                '付费类型',
+                                [['全部', 'all'], ['免费', 'b1'], ['vip', 'b2']]],
+                               ['sort', '排序', [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2']]],
+                               ['year',
+                                '年代',
+                                [['全部', 'all'],
+                                 ['2026', '2026'],
+                                 ['2025', '2025'],
+                                 ['2024', '2024'],
+                                 ['2023', '2023'],
+                                 ['2022', '2022'],
+                                 ['2021', '2021'],
+                                 ['2020', '2020'],
+                                 ['2019', '2019'],
+                                 ['2018', '2018'],
+                                 ['2016', '2016'],
+                                 ['2015', '2015']]],
+                               ['kind',
+                                '类型',
+                                [['全部', 'a1'],
+                                 ['运动', '104'],
+                                 ['文化', '98'],
+                                 ['励志', '99'],
+                                 ['历史', '100'],
+                                 ['生活', '97'],
+                                 ['乡村', '3147'],
+                                 ['职业', '3148'],
+                                 ['青春', '3149'],
+                                 ['旅游', '103'],
+                                 ['科普', '3146'],
+                                 ['军事', '101'],
+                                 ['动物', '3026']]]],
+                        '115': [['chargeInfo',
+                                 '付费类型',
+                                 [['全部', 'all'], ['免费', 'b1'], ['vip', 'b2'], ['付费', 'b4']]],
+                                ['sort', '排序', [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2']]],
+                                ['year',
+                                 '年代',
+                                 [['全部', 'all'],
+                                  ['2026', '2026'],
+                                  ['2025', '2025'],
+                                  ['2024', '2024'],
+                                  ['2023', '2023'],
+                                  ['2022', '2022'],
+                                  ['2021', '2021'],
+                                  ['2020', '2020'],
+                                  ['2019', '2019'],
+                                  ['2018', '2018'],
+                                  ['2017', '2017'],
+                                  ['2016', '2016']]],
+                                ['kind',
+                                 '类型',
+                                 [['全部', 'a1'],
+                                  ['公开课', '144'],
+                                  ['幼儿', '134'],
+                                  ['小学', '135'],
+                                  ['初中', '136'],
+                                  ['科普', '138'],
+                                  ['兴趣', '139'],
+                                  ['育儿', '140'],
+                                  ['实用', '141'],
+                                  ['外语', '143'],
+                                  ['其他', '145']]]]},
+             'keys': [['chargeInfo',
+                       '付费类型',
+                       [['全部', 'all'],
+                        ['免费', 'b1'],
+                        ['vip', 'b2'],
+                        ['付费点播', 'b4'],
+                        ['VIP用券', 'b3']]],
+                      ['sort',
+                       '排序',
+                       [['全部', 'all'], ['最新', 'c1'], ['最热', 'c2'], ['知乎高分', 'c4']]],
+                      ['year',
+                       '年代',
+                       [['全部', 'all'],
+                        ['2026', '2026'],
+                        ['2025', '2025'],
+                        ['2024', '2024'],
+                        ['2023', '2023'],
+                        ['2022', '2022'],
+                        ['2021', '2021'],
+                        ['2020', '2020'],
+                        ['2019', '2019'],
+                        ['2018', '2018'],
+                        ['2017', '2017'],
+                        ['2016', '2016'],
+                        ['2015', '2015'],
+                        ['2014', '2014'],
+                        ['2013', '2013'],
+                        ['2012', '2012'],
+                        ['2011', '2011'],
+                        ['2010', '2010'],
+                        ['2009', '2009'],
+                        ['2008', '2008'],
+                        ['2007', '2007'],
+                        ['2006', '2006'],
+                        ['2005', '2005'],
+                        ['2000-2009', '2009t2000'],
+                        ['90年代', '1990s'],
+                        ['更早', '1989e']]],
+                      ['kind',
+                       '类型',
+                       [['全部', 'a1'],
+                        ['年代剧', '3116'],
+                        ['爱情', '3094'],
+                        ['都市', '3093'],
+                        ['青春', '3003'],
+                        ['奇幻', '3092'],
+                        ['军旅', '3091'],
+                        ['武侠', '3090'],
+                        ['古装', '148'],
+                        ['科幻', '3088'],
+                        ['传奇', '3086'],
+                        ['家庭', '3007'],
+                        ['历史', '3085'],
+                        ['仙侠', '3084'],
+                        ['喜剧', '3005'],
+                        ['革命', '3083'],
+                        ['悬疑', '3002'],
+                        ['民国', '3153'],
+                        ['现实', '3082'],
+                        ['乡村', '3010'],
+                        ['权谋', '3080'],
+                        ['商战', '3078'],
+                        ['逆袭', '3077'],
+                        ['神话', '3076'],
+                        ['经典', '3098'],
+                        ['爱情', '175'],
+                        ['喜剧', '176'],
+                        ['青春', '39'],
+                        ['奇幻', '3027'],
+                        ['剧情', '3028'],
+                        ['科幻', '178'],
+                        ['动作', '177'],
+                        ['励志', '34'],
+                        ['古装', '35'],
+                        ['犯罪', '3097'],
+                        ['悬疑', '3029'],
+                        ['冒险', '3099'],
+                        ['竞技', '174'],
+                        ['音乐', '8'],
+                        ['推理', '3075'],
+                        ['生活', '9'],
+                        ['情感', '7'],
+                        ['旅游', '170'],
+                        ['播客', '3157'],
+                        ['文化', '3143'],
+                        ['美食', '3011'],
+                        ['语言', '3152'],
+                        ['亲子', '179'],
+                        ['游戏', '3144'],
+                        ['演唱会', '4'],
+                        ['表演', '180'],
+                        ['经典', '71'],
+                        ['恋爱', '84'],
+                        ['冒险', '87'],
+                        ['魔法', '64'],
+                        ['青春', '63'],
+                        ['搞笑', '62'],
+                        ['玄幻', '3150'],
+                        ['武侠', '195'],
+                        ['科幻', '90'],
+                        ['悬疑', '3112'],
+                        ['儿歌', '184'],
+                        ['益智', '83'],
+                        ['机甲', '3104'],
+                        ['竞技', '88'],
+                        ['励志', '194'],
+                        ['早教', '3101'],
+                        ['运动', '104'],
+                        ['文化', '98'],
+                        ['励志', '99'],
+                        ['历史', '100'],
+                        ['生活', '97'],
+                        ['乡村', '3147'],
+                        ['职业', '3148'],
+                        ['青春', '3149'],
+                        ['旅游', '103'],
+                        ['科普', '3146'],
+                        ['军事', '101'],
+                        ['动物', '3026'],
+                        ['公开课', '144'],
+                        ['幼儿', '134'],
+                        ['小学', '135'],
+                        ['初中', '136'],
+                        ['科普', '138'],
+                        ['兴趣', '139'],
+                        ['育儿', '140'],
+                        ['实用', '141'],
+                        ['外语', '143'],
+                        ['其他', '145']]],
+                      ['edition', '版本', [['全部', 'a1'], ['院线大片', '182'], ['独播影院', '183']]],
+                      ['area', '地区', [['全部', 'a1'], ['内地', '27'], ['中国香港', '3036']]],
+                      ['fitAge',
+                       '适龄',
+                       [['全部', 'a1'],
+                        ['7–10岁', '76'],
+                        ['0–3岁', '74'],
+                        ['4–6岁', '75'],
+                        ['11–14岁', '77']]]],
+             'from': 'dex',
+             'verified': True},
+ 'meta_api': {'url': 'https://pcweb.api.mgtv.com/video/info',
+              'params': [['vid', '{pid}'], ['cid', '{cid}']],
+              'pick': 'data.info.detail'},
+ 'episode': {'label_regex': '第(\\d+)集',
+             'single_regex': '^\\d+:\\d+$',
+             'single_label': '正片',
+             'from': 'dex'},
+ 'headers': {'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 '
+                           '(KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36',
+             'from': 'dex'},
+ 'resolve': {'api': 'https://niubi.69mini.com/api',
+             'key': 'a8aedfa1837e55e413d615246ee1af91',
+             'param': 'url',
+             'from': 'dex:ParseHelper',
+             'class': 'Lcom/github/catvod/spider/ParseHelper;'},
+ 'sign': {'algo': 'md5_sorted_kv_salt',
+          'params': ['did',
+                     'timestamp',
+                     'signVersion',
+                     'signNonce',
+                     'q',
+                     'pn',
+                     'pc',
+                     'corr',
+                     '_support'],
+          'salt': 'xHAa3YZflWLogZUOzl',
+          'from': 'dex',
+          'verified': False,
+          'note': '静态还原，未联网自证（本机出口被目标路径拒绝）'}}
+
+NAME = 'Mango'
+VERSION = '0.22.0'
+
+
+def _qs(s):
+    """按 spec 的拼法把 dict 拼成 query（值做 urlencode，避免壳二次编码）。"""
+    import urllib.parse as _up
+    return _up.urlencode(s)
 
 
 class Spider(object):
-    NAME = 'AppHT'
+    NAME = NAME
     VERSION = VERSION
 
     def __init__(self):
         self.extend = ''
-        self._host = ''
-        self._cache = {}
+        self._last_resolve = ''
 
     def init(self, extend=''):
         try:
@@ -593,442 +548,571 @@ class Spider(object):
             self.extend = ''
         return None
 
-    # ------------------------------------------------------------ 站点地址
-    def _cfg(self):
-        """ext 里给的键可以覆盖 SPEC，和 jar 里 init 的覆盖顺序一致。"""
-        cfg = {}
-        try:
-            obj = json.loads(self.extend) if self.extend else {}
-            if isinstance(obj, dict):
-                cfg = obj
-        except Exception:
-            cfg = {}
-        return cfg
-
-    def _base(self):
-        if self._host:
-            return self._host
-        cfg = self._cfg()
-        # 1) ext 显式给的 host 优先（jar 里也是这个顺序）
-        for k in ('host', 'base', 'url', 'domain', 'api'):
-            v = cfg.get(k)
-            if isinstance(v, str) and v.startswith('http'):
-                self._host = v.rstrip('/')
-                return self._host
-        # 2) SPEC 里写死的（还原时探测得到的）
-        host = str((SPEC.get('hosts') or {}).get('main') or '').rstrip('/')
-        if host:
-            self._host = host
-            return host
-        # 3) 现场从配置地址取：jar 就是先拉一份下发配置拿 domain
-        curl = str((SPEC.get('hosts') or {}).get('config') or '')
-        if curl:
-            try:
-                txt = self._plain(curl)
-                obj = json.loads(txt)
-                for k in ('domain', 'host', 'url', 'base'):
-                    v = obj.get(k)
-                    if isinstance(v, str) and v.startswith('http'):
-                        self._host = v.rstrip('/')
-                        return self._host
-            except Exception:
-                pass
-        return ''
-
     # ---------------------------------------------------------------- 网络
     @staticmethod
-    def _plain(url):
-        h = {'User-Agent': SPEC.get('ua') or 'okhttp/3.12.1'}
-        if _RQ is not None:
-            r = _RQ.get(url, headers=h, timeout=18, verify=False)
-            return r.text or ''
-        import urllib.request as _ru
-        req = _ru.Request(url, headers=h)
-        return _ru.urlopen(req, timeout=18).read().decode('utf-8', 'ignore')
-
-    def _send(self, path, body=None, proto=True, timeout=18):
-        """带三签名头发一次请求。body 为 None 就是明文 GET。返回文本或 bytes。"""
-        host = self._base()
-        if not host:
-            return b'' if proto else ''
-        url = host + path
-        h = self._headers(proto)
-        last = None
-        for _ in range(2):
-            try:
-                if _RQ is not None:
-                    if body is None:
-                        r = _RQ.get(url, headers=h, timeout=timeout, verify=False)
-                    else:
-                        r = _RQ.post(url, data=body, headers=h, timeout=timeout, verify=False)
-                    if int(getattr(r, 'status_code', 200) or 0) >= 400:
-                        last = 'HTTP %s' % getattr(r, 'status_code', '')
-                        continue
-                    return (r.content if proto else (r.text or ''))
-                import urllib.request as _ru
-                req = _ru.Request(url, data=body, headers=h)
-                raw = _ru.urlopen(req, timeout=timeout).read()
-                return raw if proto else raw.decode('utf-8', 'ignore')
-            except Exception as e:
-                last = str(e)
-                time.sleep(0.6)
-        return b'' if proto else ''
-
-    # ---------------------------------------------------------------- 签名
-    def _headers(self, proto=True):
-        sg = SPEC.get('sign') or {}
-        dev = dict(SPEC.get('device') or {})
-        mt = SPEC.get('meta') or {}
-        # jar 的 device() 会带上版本/包名/应用名，缺了服务端会判「版本为空」
-        dev['vName'] = mt.get('ver') or dev.get('vName') or ''
-        dev['pkg'] = mt.get('pkg') or dev.get('pkg') or ''
-        dev['appName'] = mt.get('app') or dev.get('appName') or ''
-        ts = str(int(time.time() * 1000))
-        rs = _rnd(int(sg.get('rand_len') or 16))
-        vapp = str(sg.get('vapp') or '3019')
-        # vApp 必须一起进设备指纹：服务端从 paramsData 里读它，
-        # 只放进签名明文、不放进 JSON，就会报「客户端版本不能为空」
-        dev['vApp'] = vapp
-        # sig：RSA 公钥加密「时间戳 + 随机串 + 版本号」
-        dev[str(sg.get('sig_key') or 'sig')] = rsa_encrypt_b64(
-            ts + rs + vapp, sg.get('pub') or '')
-        dev[str(sg.get('rand_key') or 'random_str')] = rs
-        dev[str(sg.get('ts_key') or 'timestamp')] = int(ts)
-        # sig2 / sig3：AES-ECB(时间戳+随机串) 的 base64，切 8 位 + 余下
-        if sg.get('sig2_key'):
-            t = b64encode(aes_ecb_encrypt((ts + rs).encode(), sg.get('iv') or ''))
-            cut = int(sg.get('cut') or 8)
-            dev[str(sg['sig2_key'])] = t[:min(cut, len(t))]
-            if sg.get('sig3_key'):
-                dev[str(sg['sig3_key'])] = (t[cut:] if len(t) > cut else '')
-        # paramsData：设备指纹 JSON 整体 AES-CBC（IV=key），hex 输出
-        pd = hexlify(aes_cbc_encrypt(
-            json.dumps(dev, separators=(',', ':')),
-            sg.get('cbc_key') or '', sg.get('cbc_key') or ''))
-        pname = str(sg.get('params_key') or 'publicParams')
-        pfield = str(sg.get('params_field') or 'paramsData')
-        h = {'User-Agent': SPEC.get('ua') or 'okhttp/3.12.1'}
-        h[pname] = json.dumps({pfield: pd}, separators=(',', ':'))
-        h['Accept'] = 'application/x-protobuf' if proto else 'application/json; charset=utf-8'
-        h['Content-Type'] = 'application/x-protobuf' if proto else 'application/json; charset=utf-8'
-        return h
-
-    def _body(self, params):
-        """对应 jar 的 secureBody：参数串 + 时间戳 -> AES-ECB-B64 -> protobuf 五字段。"""
-        sg = SPEC.get('sign') or {}
-        ts = int(time.time() * 1000)
-        r8 = _rnd(8)
-        r20 = _rnd(20)
-        s = '&'.join('%s=%s' % (k, v) for k, v in params.items() if v not in (None, ''))
-        t = r8 + b64encode(aes_ecb_encrypt((s + str(ts)).encode(), sg.get('body_key') or ''))
-        cut = int(sg.get('body_cut') or 20)
-        return (pb_bytes(1, t[:min(cut, len(t))]) + pb_bytes(2, (t[cut:] if len(t) > cut else ''))
-                + pb_bytes(3, r20) + pb_int(4, ts) + pb_bytes(5, r8))
-
-    # ------------------------------------------------------------ 响应解包
-    @staticmethod
-    def _api(resp):
-        """对应 jar 的 apiData：响应的第 3 号字段才是业务数据。"""
-        if not resp:
-            return b''
+    def _req(url, params=None, headers=None, timeout=10):
+        h = {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent')
+             or 'Mozilla/5.0'}
         try:
-            v = pb_first(resp, int((SPEC.get('wire') or {}).get('wrap') or 3))
-            return v if isinstance(v, bytes) else resp
+            for k, v in (headers or {}).items():
+                if v:
+                    h[k] = v
         except Exception:
-            return resp
+            pass
+        if _RQ is not None:
+            try:
+                r = _RQ.get(url, params=params, headers=h, timeout=timeout,
+                            verify=False)
+                if int(getattr(r, 'status_code', 200) or 0) == 200:
+                    return getattr(r, 'text', '') or ''
+            except Exception:
+                pass
+        try:
+            import urllib.request
+            u = url
+            if params:
+                u = url + ('&' if '?' in url else '?') + _qs(params)
+            rq = urllib.request.Request(u, headers=h)
+            return urllib.request.urlopen(rq, timeout=timeout).read().decode('utf-8', 'ignore')
+        except Exception:
+            return ''
 
-    def _rows(self, resp):
-        """把响应拆成条目数组。字段编号按 SPEC，取不到就依次试，
-        因为有的站成功时直接回 field1，失败时回 {1:code,2:msg}。"""
-        api = self._api(resp)
-        if not api:
-            return []
-        w = SPEC.get('wire') or {}
-        order = [int(w.get('items') or 1), 1, 2, 3]
-        seen = []
-        for f in order:
-            if f in seen:
+    @staticmethod
+    def _j(text):
+        try:
+            return json.loads(text)
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _pick(obj, path):
+        cur = obj
+        for seg in (path or '').split('.'):
+            if not seg:
                 continue
-            seen.append(f)
-            try:
-                vals = pb_all(api, f)
-            except Exception:
-                continue
-            if not vals:
-                continue
-            if not all(isinstance(v, (bytes, bytearray)) for v in vals):
-                continue
-            # 能解出片名的才算条目数组
-            fm = SPEC.get('fields') or {}
-            nf = int((fm.get('list') or {}).get('name') or 5)
-            try:
-                if isinstance(pb_first(vals[0], nf), bytes):
-                    return vals
-            except Exception:
-                continue
-        return []
+            if isinstance(cur, dict):
+                cur = cur.get(seg)
+            elif isinstance(cur, list) and seg.isdigit():
+                i = int(seg)
+                cur = cur[i] if i < len(cur) else None
+            else:
+                return None
+        return cur
+
+    @staticmethod
+    def _clean(s):
+        try:
+            return re.sub(r'<[^>]+>', '', str(s or '')).replace('\u3000', ' ').strip()
+        except Exception:
+            return str(s or '')
+
+    @classmethod
+    def _params(cls, extra=None):
+        """spec 的参数表 + 覆盖值，拼成请求参数 dict。"""
+        out = {}
+        for k, v in (SPEC['iface']['list'].get('params') or []):
+            out[k] = v
+        for k, v in (extra or {}).items():
+            out[k] = v
+        return {k: str(v) for k, v in out.items() if v not in (None, '')}
+
+    # ---------------------------------------------------------------- 栏目
+    def homeContent(self, filter=False):
+        try:
+            ch = (SPEC.get('channels') or {}).get('items') or []
+            classes = [{'type_id': str(t), 'type_name': str(n)} for t, n in ch]
+            if not classes:
+                classes = [{'type_id': 'all', 'type_name': '全部'}]
+            filters = {}
+            fd = SPEC.get('filters') or {}
+            bt = fd.get('by_tid') or {}
+            for tid, _n in (ch or [['all', '全部']]):
+                # jar 里每个频道的筛选组不同（电视剧没有「地区」，电影才有点播和院线），
+                # 所以按 type_id 各给一套；没定义的频道就是空列表，壳里不显示筛选条。
+                keys = bt.get(str(tid)) or ([] if bt else (fd.get('keys') or []))
+                item = []
+                for key, name, vals in keys:
+                    if not vals:
+                        continue
+                    item.append({'key': key, 'name': name,
+                                 'value': [{'n': v[0], 'v': v[1]} for v in vals]})
+                filters[str(tid)] = item
+            return {'class': classes, 'filters': filters, 'list': []}
+        except Exception:
+            return {'class': [{'type_id': 'all', 'type_name': '全部'}],
+                    'filters': {}, 'list': []}
+
+    def homeVideoContent(self):
+        return {'list': []}
 
     # ---------------------------------------------------------------- 分类
-    def homeContent(self, filter=True):
-        out = {'class': [], 'filters': {}}
-        cats = SPEC.get('categories') or []
-        if not cats:
-            resp = self._send(str((SPEC.get('paths') or {}).get('category') or ''),
-                              None, proto=False)
-            cats = self._cats_from(resp)
-        for c in cats:
-            out['class'].append({'type_id': str(c.get('id')), 'type_name': c.get('name')})
-        if filter:
-            for c in cats:
-                f = c.get('filters') or self._filters_of(c.get('converUrl'))
-                if f:
-                    out['filters'][str(c.get('id'))] = f
-        return out
-
-    @staticmethod
-    def _cats_from(txt):
-        """分类接口回的 JSON：data 数组里每项有 id/name，筛选在 converUrl 里。"""
+    def categoryContent(self, tid, pg, filter=False, extend=None):
         try:
-            obj = json.loads(txt)
-        except Exception:
-            return []
-        data = obj.get('data') if isinstance(obj, dict) else None
-        if not isinstance(data, list):
-            return []
-        out = []
-        for it in data:
-            if not isinstance(it, dict):
-                continue
-            cid = it.get('id')
-            cname = it.get('name')
-            if cid in (None, '') or not cname:
-                continue
-            rec = {'id': cid, 'name': cname}
-            f = Spider._filters_of(it.get('converUrl'))
-            if f:
-                rec['filters'] = f
-            out.append(rec)
-        return out
-
-    @staticmethod
-    def _filters_of(conv):
-        """converUrl 里嵌着一份参数组 JSON：{"排序":"最新",...} 或 {"class":"a,b,c"}。
-        转成壳认的 filters: [{'key','name','value':[{'n','v'}]}]。"""
-        if not conv:
-            return []
-        try:
-            obj = json.loads(conv) if isinstance(conv, str) else conv
-        except Exception:
-            return []
-        if not isinstance(obj, dict):
-            return []
-        out = []
-        for k, v in obj.items():
-            vals = []
-            if isinstance(v, str):
-                parts = [x for x in v.replace('，', ',').split(',') if x.strip()]
-            elif isinstance(v, list):
-                parts = [str(x) for x in v]
-            else:
-                continue
-            vals.append({'n': '全部', 'v': ''})
-            for p in parts:
-                p = p.strip()
-                if not p:
+            t = str(tid)
+            if t == 'all':
+                t = ((SPEC.get('channels') or {}).get('items') or [['1']])[0][0]
+            try:
+                p = int(str(pg).strip() or 1)
+            except Exception:
+                p = 1
+            ext = extend if isinstance(extend, dict) else {}
+            pg_key = ((SPEC.get('paging') or {}).get('page') or 'page')
+            prm = self._params({'channelId': t, 'tid': t, 'pn': str(p),
+                                'page': str(p), 'pg': str(p)})
+            for k, v in ext.items():
+                if v not in (None, '') and v != 'all':
+                    prm[str(k)] = str(v)
+            url = SPEC['iface']['list'].get('url') or ''
+            d = self._j(self._req(url, prm))
+            arr = self._pick(d, (SPEC.get('resp') or {}).get('array') or '')
+            if not isinstance(arr, list):
+                arr = []
+            f = (SPEC.get('resp') or {}).get('map') or {}
+            out = []
+            for it in arr:
+                if not isinstance(it, dict):
                     continue
-                vals.append({'n': p, 'v': p})
-            if len(vals) > 1:
-                out.append({'key': k, 'name': k, 'value': vals})
-        return out
-
-    # ---------------------------------------------------------------- 列表
-    def categoryContent(self, tid, pg, filter, extend):
-        fm = SPEC.get('fields') or {}
-        lm = fm.get('list') or {}
-        params = {'pagesize': str(lm.get('page_size') or 21),
-                  'typeId1': str(tid or ''),
-                  'page': str(pg or 1)}
-        params[str(lm.get('order_param') or 'vodOrderBy')] = \
-            (extend or {}).get('排序') or lm.get('order_default') or '最新'
-        for ck, pk in (lm.get('filter_map') or {}).items():
-            params[pk] = (extend or {}).get(ck) or ''
-        raw = self._send(str((SPEC.get('paths') or {}).get('list') or ''),
-                         self._body(params), proto=True)
-        rows = self._rows(raw)
-        vlist = []
-        for r in rows:
-            it = {}
+                vid = str(it.get(f.get('id') or '') or '')
+                rid = str(it.get(f.get('id2') or '') or '')
+                if not vid:
+                    continue
+                out.append({
+                    'vod_id': (rid + '_' + vid) if (rid and rid != vid) else vid,
+                    'vod_name': self._clean(it.get(f.get('name') or '')),
+                    'vod_pic': str(it.get(f.get('pic') or '') or ''),
+                    'vod_remarks': self._clean(it.get(f.get('remarks') or '')),
+                    'vod_content': self._clean(it.get(f.get('content') or '')),
+                })
+            more = self._pick(d, 'data.' + ((SPEC.get('paging') or {}).get('more') or ''))
+            total = self._pick(d, 'data.' + ((SPEC.get('paging') or {}).get('total') or ''))
             try:
-                it['vod_id'] = to_text(pb_first(r, int(lm.get('id') or 3)))
-                it['vod_name'] = to_text(pb_first(r, int(lm.get('name') or 5)))
-                pic = pb_first(r, int(lm.get('pic') or 2))
-                it['vod_pic'] = self._pic(pic)
-                it['vod_remarks'] = to_text(pb_first(r, int(lm.get('remark') or 13)))
+                total = int(total or 0)
             except Exception:
-                continue
-            if not it.get('vod_name'):
-                continue
-            self._cache[it['vod_id']] = it
-            vlist.append(it)
-        pc = int((SPEC.get('wire') or {}).get('pagecount') or 0)
-        return {'list': vlist, 'page': int(pg or 1),
-                'pagecount': (pc if pc else (9999 if vlist else 1)),
-                'limit': int(lm.get('page_size') or 21), 'total': 9999}
-
-    @staticmethod
-    def _pic(v):
-        """封面字段有三种形态：直接 URL、JSON 串（{"path":...}）、嵌套 protobuf。
-
-        AppHT 这类站是第三种：外层 2 号字段里再包一层 protobuf，URL 在内层。
-        不认站，按「能不能解出 http」依次试。
-        """
-        if v is None:
-            return ''
-        if isinstance(v, (bytes, bytearray)):
-            s = to_text(v)
-            if not s.startswith('http'):
-                try:
-                    inner = pb_first(v, 2)
-                    if isinstance(inner, (bytes, bytearray)):
-                        s = to_text(inner)
-                    elif inner is not None:
-                        s = str(inner)
-                except Exception:
-                    pass
-        else:
-            s = str(v)
-        s = s.strip()
-        if s.startswith('{'):
-            try:
-                o = json.loads(s)
-                for k in ('path', 'thumb', 'url', 'pic'):
-                    if o.get(k):
-                        return str(o[k])
-            except Exception:
-                return ''
-        return s if s.startswith('http') else ''
+                total = 0
+            if isinstance(more, str):
+                more = more.lower() in ('1', 'true', 'yes')
+            pagecount = p + 1 if more else p
+            return {'list': out, 'page': p, 'pagecount': pagecount,
+                    'limit': len(out) or 20,
+                    'total': total if total > 0 else len(out)}
+        except Exception:
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
 
     # ---------------------------------------------------------------- 详情
-    def detailContent(self, ids):
-        did = ''
+    def _ep_label(self, e):
+        """集名：电影类接口的 t4 是时长（91:34），剧集的 t4 才是「第N集」。"""
         try:
-            did = str(ids[0] if isinstance(ids, (list, tuple)) else ids)
+            t4 = self._clean(e.get('t4') or '')
+            t3 = self._clean(e.get('t3') or '')
+            t1 = self._clean(e.get('t1') or '')
+            single_re = (SPEC.get('episode') or {}).get('single_regex') or r'^\d{1,3}:\d{2}'
+            label_re = (SPEC.get('episode') or {}).get('label_regex') or r'第\s*(\d+)\s*集'
+            if t4 and re.match(single_re, t4):
+                return (SPEC.get('episode') or {}).get('single_label') or '正片', 1
+            mi = re.match(label_re, t4)
+            if mi:
+                try:
+                    return t4, int(mi.group(1))
+                except Exception:
+                    return t4, 0
+            if t4 and len(t4) <= 16:
+                return t4, 0
+            if t1 and t1 not in ('0', '1') and not t1.isdigit():
+                return t1, 0
+            return (t3 or '正片')[:16], 0
         except Exception:
-            did = str(ids or '')
-        dm = (SPEC.get('fields') or {}).get('detail') or {}
-        raw = self._send(str((SPEC.get('paths') or {}).get('detail') or ''),
-                         self._body({str(dm.get('id_param') or 'id'): did}), proto=True)
-        api = self._api(raw)
-        vod = {'vod_id': did, 'vod_name': '', 'vod_pic': '', 'vod_remarks': '',
-               'vod_content': '', 'vod_play_from': '', 'vod_play_url': ''}
-        hit = self._cache.get(did) or {}
-        vod['vod_name'] = hit.get('vod_name') or ''
-        vod['vod_pic'] = hit.get('vod_pic') or ''
-        vod['vod_remarks'] = hit.get('vod_remarks') or ''
-        if not api:
+            return '正片', 0
+
+    # 播放条目数组的「像」判据：正片列表通常叫 list/episodes/eps/info；
+    # 花絮/预告/推荐另有其名（short/trailer/recommend），必须排除。
+    _EPS_GOOD = ('list', 'episodes', 'eps', 'info', 'playlist', 'urls')
+    _EPS_BAD = ('short', 'trailer', 'recommend', 'relate', 'hot', 'banner',
+                'history', 'like', 'guess')
+
+    @classmethod
+    def _find_eps(cls, obj):
+        """在详情响应里找播放条目数组：先按字段名认，认不出再退回结构启发。"""
+        cands = []
+
+        def walk(node, key, d=0):
+            if d > 6:
+                return
+            if isinstance(node, list) and node and isinstance(node[0], dict):
+                good = [it for it in node[:300]
+                        if isinstance(it, dict) and
+                        str(it.get('url') or it.get('playUrl') or it.get('playurl') or '')]
+                if good:
+                    cands.append((str(key or '').lower(), good))
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    walk(v, k, d + 1)
+            elif isinstance(node, list):
+                for v in node[:3]:
+                    walk(v, key, d + 1)
+
+        walk(obj, '', 0)
+        if not cands:
+            return []
+
+        def score(item):
+            key, rows = item
+            sc = 0
+            if key in cls._EPS_GOOD:
+                sc += 100
+            if key in cls._EPS_BAD:
+                sc -= 100
+            # 正片通常带集号/时长（t4），花絮多为长文案
+            labeled = sum(1 for r in rows[:20]
+                          if re.match(r'^\d{1,3}:\d{2}', str(r.get('t4') or ''))
+                          or re.match(r'^第\s*\d+\s*集', str(r.get('t4') or '')))
+            sc += min(labeled, 10)
+            sc += min(len(rows), 5)
+            return sc
+
+        cands.sort(key=score, reverse=True)
+        return cands[0][1]
+
+    @classmethod
+    def _dig(cls, obj, keys, depth=0):
+        """在任意嵌套里按 key 名找第一个非空字符串值。"""
+        if depth > 6 or obj is None:
+            return ''
+        if isinstance(obj, dict):
+            for k in keys:
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            for v in obj.values():
+                r = cls._dig(v, keys, depth + 1)
+                if r:
+                    return r
+        elif isinstance(obj, list):
+            for v in obj[:6]:
+                r = cls._dig(v, keys, depth + 1)
+                if r:
+                    return r
+        return ''
+
+    def _parse_meta(self, out):
+        """把「类型：… / 地区：… / 年份：…」这几行抽成单列字段。
+
+        芒果详情响应给的是整段拼串（类型/地区/[年份]/导演/演员/简介），壳的详情页
+        却有独立的「年份/地区/类型」栏位，只给拼串那几个栏位是空的。这里就地解析，
+        不额外发请求；抽不到就留空，宁缺不编。
+        """
+        try:
+            for line in (out.get('content') or '').splitlines():
+                m2 = re.match(r'^(\u7c7b\u578b|\u5730\u533a|\u5e74\u4efd)\s*[\uff1a:]\s*(.+)$',
+                              line.strip())
+                if not m2:
+                    continue
+                k, v = m2.group(1), m2.group(2).strip()
+                if k == '\u7c7b\u578b' and not out.get('type'):
+                    out['type'] = v
+                elif k == '\u5730\u533a' and not out.get('area'):
+                    out['area'] = v
+                elif k == '\u5e74\u4efd' and not out.get('year'):
+                    out['year'] = v
+        except Exception:
+            pass
+        return out
+
+    def _meta_of(self, d, cid, pid):
+        """详情页的片名/图/简介：先看详情响应，再看播放页 HTML。"""
+        out = {'title': '', 'pic': '', 'content': '',
+               'type': '', 'area': '', 'year': ''}
+        # 0) 站点元数据接口（known 表给的模板，如芒果 video/info?vid&cid）：
+        #    一次请求就能拿到题材/地区/上映日期，比从简介拼串里抠准
+        try:
+            ma = SPEC.get('meta_api') or {}
+            if ma.get('url') and pid:
+                prm = {}
+                for k, v in (ma.get('params') or []):
+                    prm[k] = str(v).replace('{pid}', str(pid)).replace('{cid}', str(cid or pid))
+                jj = self._j(self._req(ma.get('url'), prm))
+                det = self._pick(jj, ma.get('pick') or 'data.info.detail')
+                if isinstance(det, dict) and det:
+                    out['type'] = self._clean(det.get('kind') or det.get('fstlvlType') or '')
+                    out['area'] = self._clean(det.get('area') or '')
+                    rt = str(det.get('releaseTime') or '')
+                    out['year'] = (re.search(r'(19|20)\d{2}', rt).group(0)
+                                   if re.search(r'(19|20)\d{2}', rt) else '')
+                    out['title'] = self._clean(det.get('clipName') or det.get('plName') or '')
+                    out['pic'] = str(det.get('clipImage') or det.get('plImage') or '')
+                    out['content'] = self._clean(det.get('story') or '')
+        except Exception:
+            pass
+        try:
+            out['title'] = out['title'] or self._clean(self._dig(d, ('clipName', 'vodName', 'albumName', 'title', 'name')))
+            out['pic'] = out['pic'] or str(self._dig(d, ('colImage', 'vImage', 'imgUrlH', 'img', 'pic', 'cover')) or '')
+            out['content'] = out['content'] or self._clean(self._dig(d, ('story', 'desc', 'description', 'intro')))
+        except Exception:
+            pass
+        # 简介也要：芒果的 info.desc 常是空，真正的「类型/地区/年份/导演/演员」
+        # 只在播放页 __INITIAL_STATE__ 的 videoinfo["0".."7"] 里，缺哪项就去补哪项
+        if out['title'] and out['pic'] and out['content']:
+            return self._parse_meta(out)
+        web = SPEC['iface'].get('web') or ''
+        if not web or not cid:
+            return self._parse_meta(out)
+        try:
+            html = self._req('%s/b/%s/%s.html' % (web, cid, pid or '1'),
+                             headers={'User-Agent': (SPEC.get('headers') or {}).get('User-Agent') or 'Mozilla/5.0'})
+        except Exception:
+            return self._parse_meta(out)
+        if not html:
+            return self._parse_meta(out)
+        try:
+            m = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>', html, re.S)
+            if m:
+                st = self._j(m.group(1))
+                info = {}
+                # videoinfo 常在 playPage 里（芒果就是 st["playPage"]["videoinfo"]），
+                # 顶层与 playPage 都找一遍，别只看顶层
+                for root in (st, st.get('playPage') or {}, st.get('data') or {}):
+                    if not isinstance(root, dict):
+                        continue
+                    for k in ('videoinfo', 'videoInfo'):
+                        if isinstance(root.get(k), dict):
+                            info = root[k]
+                            break
+                    if info:
+                        break
+                if info:
+                    out['title'] = out['title'] or self._clean(
+                        info.get('clipName') or info.get('title') or '')
+                    out['pic'] = out['pic'] or str(
+                        info.get('colImage') or info.get('vImage') or '')
+                    if not out['content']:
+                        parts = [self._clean(info.get(str(i))) for i in range(8)]
+                        out['content'] = '\n'.join([x for x in parts if x])
+            if not out['title']:
+                m2 = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', html)
+                if m2:
+                    out['title'] = self._clean(m2.group(1))
+            if not out['pic']:
+                m3 = re.search(r'<meta[^>]+property=["\']og:image["\']+content=["\']([^"\']+)', html)
+                if m3:
+                    out['pic'] = m3.group(1)
+        except Exception:
+            pass
+        return self._parse_meta(out)
+
+    def detailContent(self, ids):
+        try:
+            arr = ids if isinstance(ids, list) else [ids]
+            key = str(arr[0]) if arr else ''
+            if '_' in key:
+                cid, pid = key.split('_', 1)
+            else:
+                cid, pid = '', key
+            if not pid:
+                pid = cid
+            di = SPEC['iface'].get('detail') or {}
+            eps = []
+            total = 0
+            seen = {}
+            seen_idx = {}
+            if di.get('url') and pid:
+                prm = {}
+                for k, v in (di.get('params') or []):
+                    prm[k] = v
+                for k in list(prm.keys()):
+                    if k.lower() in ('video_id', 'id', 'ids', 'vid', 'pid'):
+                        prm[k] = pid
+                if not any(k.lower() in ('video_id', 'id', 'ids', 'vid', 'pid')
+                           for k in prm):
+                    prm['id'] = pid
+                for p in (1, 2):
+                    for k in list(prm.keys()):
+                        if k.lower() in ('page', 'pg', 'pn'):
+                            prm[k] = str(p)
+                    d = self._j(self._req(di.get('url'), prm))
+                    try:
+                        total = max(total, int(self._pick(d, 'data.total') or 0))
+                    except Exception:
+                        pass
+                    for e in self._find_eps(d):
+                        u = str(e.get('url') or e.get('playUrl') or '')
+                        m = re.search(r'/b/(\d+)/(\d+)\.html', u)
+                        ppid = m.group(2) if m else u
+                        if not ppid or ppid in seen:
+                            continue
+                        lab, idx = self._ep_label(e)
+                        # 集号也要去重：该站同一集会有多个片源/分段，只有 pid
+                        # 去重会出「第1集」重复多次（v3.0 上机验证过的坑）
+                        if idx and seen_idx.get(idx):
+                            continue
+                        seen[ppid] = 1
+                        if idx:
+                            seen_idx[idx] = 1
+                        ecid = m.group(1) if m else cid
+                        eps.append({'idx': idx, 'lab': lab, 'cid': ecid, 'pid': ppid})
+                    # 单片判定：首页出现「正片」（t4 是时长）就停，别再去翻第二页
+                    # —— 电影的第二页全是花絮/预告，会把「正片+2 个花絮」当 3 集，
+                    # 花絮那两条解析接口拿不到直链（v3.0 上机验证过，只出正片）
+                    if any(e['lab'] == ((SPEC.get('episode') or {}).get('single_label') or '正片')
+                           for e in eps):
+                        break
+                    if not self._pick(d, 'data.list') or (total and len(eps) >= total):
+                        break
+            if any(e['idx'] for e in eps):
+                eps.sort(key=lambda x: (x['idx'] == 0, x['idx']))
+            play = ['%s$%s_%s' % (e['lab'], e['cid'], e['pid']) for e in eps]
+            if not play:
+                play = ['正片$%s_%s' % (cid or pid, pid)]
+            meta = self._meta_of(d, cid, pid)
+            title = meta.get('title') or ''
+            if not title and eps:
+                # 退一步：用首集名去掉「第N集/期」做片名，别把 id 当片名
+                title = re.sub(r'\s*第\s*\d+\s*[集期]\s*$', '', eps[0]['lab'] or '').strip()
+            vod = {
+                'vod_id': key,
+                'vod_name': title or key,
+                'vod_pic': meta.get('pic') or '',
+                'vod_remarks': '',
+                'vod_content': meta.get('content') or title or '',
+                'type_name': meta.get('type') or '',
+                'vod_area': meta.get('area') or '',
+                'vod_year': meta.get('year') or '',
+                'vod_play_from': self.NAME,
+                'vod_play_url': '#'.join(play),
+            }
+            vod['vod_content'] = (vod.get('vod_content') or '') + \
+                '\n\n[' + NAME + ' ' + VERSION + ']'
             return {'list': [vod]}
-        top = pb_parse(api)
-        # 封面/简介
-        cov = pb_first(api, int(dm.get('cover') or 2))
-        if cov:
-            p = self._pic(cov)
-            if p:
-                vod['vod_pic'] = p
-        for k in ('content', 'intro', 'desc'):
-            f = dm.get(k)
-            if f:
-                s = to_text(pb_first(api, int(f)))
-                if s:
-                    vod['vod_content'] = s
-                    break
-        # 剧集：外层 29 号字段是线路数组。两种形态都要认：
-        #   A) 一条线路里再套一层剧集数组（长剧常见）
-        #   B) 一条线路就是一个播放项（电影/短剧常见，AppHT 就是这种：
-        #      f2=集号 f3=清晰度 f4=播放入参 f10=线路标识）
-        # 不写死形态，能解出子集就按子集，解不出就把这条线路本身当一集。
-        em = dm.get('episodes') or {}
-        eps = []
-        for line in pb_all(api, int(dm.get('lines') or 29)):
-            if not isinstance(line, (bytes, bytearray)):
-                continue
-            lt = pb_parse(line)
-            lname = to_text(pb_first(line, int(em.get('line_name') or 3)))
-            lflag = to_text(pb_first(line, int(em.get('from') or 10)))
-            plist = []
-            for ep in (lt.get(int(em.get('items') or 1)) or []):
-                if not isinstance(ep, (bytes, bytearray)):
-                    continue
-                en = to_text(pb_first(ep, int(em.get('name') or 2)))
-                ep_id = to_text(pb_first(ep, int(em.get('id') or 4)))
-                if not ep_id:
-                    continue
-                plist.append('%s$%s' % (en or ('第%d集' % (len(plist) + 1)), ep_id))
-            if not plist:
-                pid = to_text(pb_first(line, int(em.get('id') or 4)))
-                if pid:
-                    en = to_text(pb_first(line, int(em.get('name') or 2))) or '正片'
-                    plist.append('%s$%s' % (en, pid))
-            if plist:
-                eps.append({'name': lflag or lname or ('线路%d' % (len(eps) + 1)),
-                            'urls': plist, 'from': lflag or lname})
-        # 壳要的是 from 串 + url 串
-        froms = []
-        urls = []
-        for i, e in enumerate(eps):
-            froms.append(e['name'])
-            urls.append('#'.join(e['urls']))
-        if froms:
-            vod['vod_play_from'] = '$$$'.join(froms)
-            vod['vod_play_url'] = '$$$'.join(urls)
-        if not vod['vod_name']:
-            vod['vod_name'] = did
-        return {'list': [vod]}
+        except Exception:
+            return {'list': []}
 
     # ---------------------------------------------------------------- 搜索
-    def searchContent(self, key, quick=False, pg=1):
-        sm = (SPEC.get('fields') or {}).get('search') or {}
-        params = {str(sm.get('key_param') or 'searchKeys'): str(key or ''),
-                  'page': str(pg or 1)}
-        if sm.get('page_size'):
-            params['pagesize'] = str(sm['page_size'])
-        raw = self._send(str((SPEC.get('paths') or {}).get('search') or ''),
-                         self._body(params), proto=True)
-        lm = (SPEC.get('fields') or {}).get('list') or {}
-        vlist = []
-        for r in self._rows(raw):
+    def _sign(self, q, pn, did, ts, nonce):
+        """签名：按 spec 的规则（字典序 & k=v + salt 后 md5）。spec 没有就返回空。"""
+        sg = SPEC.get('sign') or {}
+        if not sg.get('algo'):
+            return ''
+        try:
+            vals = {'q': q, 'pn': str(pn), 'did': did, 'timestamp': ts,
+                    'signVersion': '1', 'signNonce': nonce, 'pc': '10',
+                    'corr': '1', '_support': '10000000'}
+            keys = sorted(sg.get('params') or list(vals.keys()))
+            import urllib.parse as _up
+            s = '&'.join(k + '=' + _up.quote(str(vals.get(k, '')), safe='')
+                         for k in keys)
+            salt = sg.get('salt') or ''
+            return hashlib.md5((s + salt).encode('utf-8')).hexdigest()
+        except Exception:
+            return ''
+
+    def searchContent(self, key, quick=False, pg='1'):
+        try:
+            si = SPEC['iface'].get('search') or {}
+            if not si.get('url'):
+                return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
             try:
-                it = {'vod_id': to_text(pb_first(r, int(lm.get('id') or 3))),
-                      'vod_name': to_text(pb_first(r, int(lm.get('name') or 5))),
-                      'vod_pic': self._pic(pb_first(r, int(lm.get('pic') or 2))),
-                      'vod_remarks': to_text(pb_first(r, int(lm.get('remark') or 13)))}
+                p = int(str(pg).strip() or 1)
             except Exception:
-                continue
-            if it['vod_name']:
-                self._cache[it['vod_id']] = it
-                vlist.append(it)
-        return {'list': vlist, 'page': int(pg or 1)}
+                p = 1
+            q = self._clean(key)
+            did = hashlib.md5(('%s%d' % (q, time.time())).encode('utf-8')).hexdigest()
+            ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            nonce = hashlib.md5(('%f%d' % (random.random(),
+                                           random.randint(1, 10 ** 8))).encode('utf-8')).hexdigest()[:16]
+            prm = {'q': q, 'pn': str(p), 'pc': '10', 'did': did, 'timestamp': ts,
+                   'signVersion': '1', 'signNonce': nonce, 'corr': '1',
+                   '_support': '10000000'}
+            sig = self._sign(q, p, did, ts, nonce)
+            if sig:
+                prm['signature'] = sig
+            d = self._j(self._req(si.get('url'), prm))
+            arr_path = (SPEC.get('resp') or {}).get('array') or ''
+            arr = self._pick(d, arr_path)
+            if not isinstance(arr, list):
+                arr = self._pick(d, 'data.contents') or self._pick(d, 'data.list') or []
+            f = (SPEC.get('resp') or {}).get('map') or {}
+            out = []
+            for it in arr:
+                if not isinstance(it, dict):
+                    continue
+                vid = str(it.get(f.get('id') or '') or '')
+                rid = str(it.get(f.get('id2') or '') or '')
+                if not vid:
+                    continue
+                out.append({'vod_id': (rid + '_' + vid) if (rid and rid != vid) else vid,
+                            'vod_name': self._clean(it.get(f.get('name') or '')),
+                            'vod_pic': str(it.get(f.get('pic') or '') or ''),
+                            'vod_remarks': '', 'vod_content': ''})
+            return {'list': out, 'page': p, 'pagecount': p + 1 if out else p,
+                    'limit': len(out) or 20, 'total': len(out)}
+        except Exception:
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
 
     # ---------------------------------------------------------------- 播放
-    def playerContent(self, flag, pid, vipFlags=None):
-        pm = (SPEC.get('fields') or {}).get('play') or {}
-        raw = self._send(str((SPEC.get('paths') or {}).get('play') or ''),
-                         self._body({str(pm.get('id_param') or 'id'): str(pid or '')}),
-                         proto=True)
-        api = self._api(raw)
-        url = ''
-        if api:
-            f = int(pm.get('url') or 3)
-            url = to_text(pb_first(api, f))
-            if not url:
-                for f in (1, 2, 3, 4, 5, 6):
-                    s = to_text(pb_first(api, f))
-                    if s.startswith('http'):
-                        url = s
-                        break
-        if not url:
-            u = str((SPEC.get('play') or {}).get('unavailable') or '')
-            return {'parse': 0, 'url': u, 'header': ''}
-        return {'parse': 0, 'url': url,
-                'header': json.dumps({'User-Agent': SPEC.get('ua') or 'okhttp/3.12.1',
-                                      'Referer': self._base() + '/',
-                                      'Accept-Encoding': 'identity'})}
+    def _page_of(self, did):
+        web = SPEC['iface'].get('web') or ''
+        did = str(did or '')
+        if '://' in did:
+            return did
+        if '_' in did:
+            cid, pid = did.split('_', 1)
+            return '%s/b/%s/%s.html' % (web, cid, pid or '1')
+        if did:
+            return '%s/b/%s/1.html' % (web, did)
+        return web
+
+    def _rq(self):
+        return _RQ
+
+    def _resolve(self, page):
+        """调 jar 同款解析接口。四种调用形态依次试（兼容壳对 URL 二次编码）。"""
+        rs = SPEC.get('resolve') or {}
+        api = rs.get('api') or ''
+        if not api:
+            self._last_resolve = 'no-api'
+            return ''
+        key = rs.get('key') or ''
+        pname = rs.get('param') or 'url'
+        hdr = {'User-Agent': 'Mozilla/5.0'}
+        import urllib.parse as _up
+        hand = api + ('?' + _qs({'key': key, pname: page}) if key else '?' + _qs({pname: page}))
+        tries = (
+            (api, {'params': {'key': key, pname: page}, 'verify': False}),
+            (api, {'params': {'key': key, pname: page}}),
+            (hand, {'verify': False}),
+            (hand, {}),
+        )
+        RQ = self._rq()
+        for url, kw in tries:
+            try:
+                if RQ is None:
+                    break
+                r = RQ.get(url, headers=hdr, timeout=12, **kw)
+                st = int(getattr(r, 'status_code', 0) or 0)
+                if st and st != 200:
+                    continue
+                t = getattr(r, 'text', None) or ''
+                if not t:
+                    continue
+                d = json.loads(t)
+                if str(d.get('code')) == '200':
+                    u = str(d.get('url') or '')
+                    if u.startswith('http'):
+                        self._last_resolve = 'ok'
+                        return u
+            except Exception as e:
+                self._last_resolve = '%s: %s' % (type(e).__name__, str(e)[:60])
+                continue
+        if not self._last_resolve:
+            self._last_resolve = 'fail'
+        return ''
+
+    def playerContent(self, flag, did, vipFlags=None):
+        try:
+            page = self._page_of(did)
+            direct = self._resolve(page)
+            if direct:
+                return {'parse': 0, 'url': direct, 'jx': 0,
+                        'header': {'User-Agent': 'Mozilla/5.0'}}
+            return {'parse': 1, 'url': page, 'jx': 0,
+                    'header': {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent') or 'Mozilla/5.0'}}
+        except Exception:
+            return {'parse': 1, 'url': '', 'jx': 0, 'header': ''}
