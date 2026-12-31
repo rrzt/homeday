@@ -1,17 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（rev-1）
+"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.18.97）
 
 来源：baipiaoya.jar  Lcom/github/catvod/spider/Mango;
-常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）1
-置信度：从 jar 还原：集名、搜索签名；联网验过：数组路径、分页、频道
+常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）
+置信度：从 jar 还原：数组路径、集名、搜索签名；联网验过：分页
 
 待核（生成时就标出来的，不是事后补的）：
   - 搜索签名按字典序 & k=v + salt 静态还原，未经联网验证
-  - 数组路径未识别
   - search 为静态还原，未经联网验证
-  - 事件流不可用，字段与参数由常量+探测兜底
 
-栏目名取自 rev/known.py 的已核对表（按内容性质核过），改 SPEC["channels"] 可覆盖。
+栏目名取自 jar 字节码指令流里成对的「频道号+中文名」，并已逐个 channelId 实探有数据；改 SPEC["channels"] 可覆盖。
 """
 
 import hashlib
@@ -30,17 +28,22 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
             'name': 'Mango',
             'jar': 'baipiaoya.jar'},
  'crypto': {'algo': 'base64+xor', 'key': 'Bpy#7f3a9c21e58d04b6', 'const_hit': '415/425'},
- 'todo': ['搜索签名按字典序 & k=v + salt 静态还原，未经联网验证',
-          '数组路径未识别',
-          'search 为静态还原，未经联网验证',
-          '事件流不可用，字段与参数由常量+探测兜底'],
+ 'todo': ['搜索签名按字典序 & k=v + salt 静态还原，未经联网验证', 'search 为静态还原，未经联网验证'],
  'iface': {'list': {'url': 'https://pianku.api.mgtv.com/rider/list/pcweb/v3',
                     'params': [['platform', 'pcweb'],
                                ['channelId', 'all'],
                                ['pc', '80'],
                                ['hudong', '1'],
-                               ['_support', '10000000']],
-                    'from': 'dex+const-chain'},
+                               ['_support', '10000000'],
+                               ['year', 'all'],
+                               ['sort', 'c1'],
+                               ['chargeInfo', 'a1'],
+                               ['kind', 'all'],
+                               ['area', 'all'],
+                               ['edition', 'all'],
+                               ['feature', 'all'],
+                               ['fitAge', 'all']],
+                    'from': 'dex+const-chain(probe)'},
            'detail': {'url': 'https://pcweb.api.mgtv.com/episode/list',
                       'params': [['page', '1'],
                                  ['size', '50'],
@@ -65,7 +68,7 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
                   'content': 'desc',
                   'remarks': 'updateInfo',
                   'year': 'year'},
-          'from': {'array': 'probe',
+          'from': {'array': 'dex',
                    'map': {'id': 'dex',
                            'id2': 'dex',
                            'name': 'dex',
@@ -74,18 +77,24 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
                            'remarks': 'dex',
                            'year': 'dex'},
                    'map_missing': ['content(desc)']},
-          'seen_keys': [],
-          'extras': []},
+          'seen_keys': ['clipId', 'playPartId', 'title', 'img', 'zhihuScore', 'year'],
+          'extras': ['zhihuScore']},
  'paging': {'page': 'pn',
             'size': 'pc',
             'size_val': '80',
             'more': 'hasMore',
             'total': 'totalHits',
             'from': 'probe'},
- 'channels': {'items': [['1', '综艺'], ['50', '频道50'], ['10', '少儿'], ['2', '电视剧'], ['3', '电影']],
-              'from': 'probe',
+ 'channels': {'items': [['2', '电视剧'],
+                        ['3', '电影'],
+                        ['1', '综艺'],
+                        ['50', '动漫'],
+                        ['10', '少儿'],
+                        ['51', '纪录片'],
+                        ['115', '教育']],
+              'from': 'probe+dex',
               'verified': True,
-              'name_from': 'known'},
+              'name_from': 'dex'},
  'filters': {'keys': [['year',
                        '年代',
                        [['全部', 'all'],
@@ -131,7 +140,7 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
           'note': '静态还原，未联网自证（本机出口被目标路径拒绝）'}}
 
 NAME = 'Mango'
-VERSION = 'rev-1'
+VERSION = '0.18.97'
 
 
 def _qs(s):
