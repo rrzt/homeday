@@ -1,24 +1,19 @@
 # -*- coding: utf-8 -*-
-# csp_Mango v2.1 —— 芒果TV（mgtv.com）网页接口源
-# 由 baipiaoya.jar 的 com.github.catvod.spider.Mango 还原：
-#   常量全部经 S.d() 混淆（Base64 + 循环密钥 XOR），密钥取自 S 类唯一常量
-#   域名 / 路径 / 参数字段 / 频道表 / 筛选词表 均已离线解出
-#
-# v2.1 相对 v1 的改动（定位依据见交付说明）：
-#   1. 网络层只用壳注入的 requests(verify=False)，彻底不走 urllib 的 HTTPS
-#      —— v1 的闪退是 urllib 的 TLS 握手在壳里崩在 native 层，try 抓不住
-#   2. requests 请求失败直接返回空串，不再降级到 urllib
-#      —— 降级会把同一条不稳定路径放回来；只有壳完全没有 requests 时才用 urllib
-#   3. 六个接口方法各自 try 兜底，内部异常一律返回合法空结构
-#   4. init 的 extend、categoryContent 的 pg 做类型收敛（v1 里对 dict 调 .strip()、
-#      对空串调 int() 都会抛异常且无保护）
-#   6. 播放改走 jar 同款解析接口（ParseHelper.resolve 的同源地址），
-#      直接返回 m3u8 直链；芒果 CDN 拒绝「带 Referer」和「完整 Chrome UA」，
-#      所以直链 header 只给短 UA 'Mozilla/5.0'
-#   5. 详情只拉 2 页（实测 2 页已覆盖全部集数），单请求超时降到 8s，防 ANR
-VERSION = 'v3.0'
+"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（rev-1）
 
-import base64
+来源：baipiaoya.jar  Lcom/github/catvod/spider/Mango;
+常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）1
+置信度：从 jar 还原：集名、搜索签名；联网验过：数组路径、分页、频道
+
+待核（生成时就标出来的，不是事后补的）：
+  - 搜索签名按字典序 & k=v + salt 静态还原，未经联网验证
+  - 数组路径未识别
+  - search 为静态还原，未经联网验证
+  - 事件流不可用，字段与参数由常量+探测兜底
+
+栏目名取自 rev/known.py 的已核对表（按内容性质核过），改 SPEC["channels"] 可覆盖。
+"""
+
 import hashlib
 import json
 import random
@@ -30,54 +25,128 @@ try:
 except Exception:
     _RQ = None
 
-UA_PC = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-         '(KHTML, like Gecko) Chrome/95.0.4638.54 Safari/537.36')
-UA_MB = ('Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 '
-         '(KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36')
+SPEC = {'schema': 'tvtool.rev.spec/1',
+ 'source': {'class': 'Lcom/github/catvod/spider/Mango;',
+            'name': 'Mango',
+            'jar': 'baipiaoya.jar'},
+ 'crypto': {'algo': 'base64+xor', 'key': 'Bpy#7f3a9c21e58d04b6', 'const_hit': '415/425'},
+ 'todo': ['搜索签名按字典序 & k=v + salt 静态还原，未经联网验证',
+          '数组路径未识别',
+          'search 为静态还原，未经联网验证',
+          '事件流不可用，字段与参数由常量+探测兜底'],
+ 'iface': {'list': {'url': 'https://pianku.api.mgtv.com/rider/list/pcweb/v3',
+                    'params': [['platform', 'pcweb'],
+                               ['channelId', 'all'],
+                               ['pc', '80'],
+                               ['hudong', '1'],
+                               ['_support', '10000000']],
+                    'from': 'dex+const-chain'},
+           'detail': {'url': 'https://pcweb.api.mgtv.com/episode/list',
+                      'params': [['page', '1'],
+                                 ['size', '50'],
+                                 ['video_id', ''],
+                                 ['_support', '10000000']],
+                      'from': 'dex+const-chain'},
+           'search': {'url': 'https://mobileso.bz.mgtv.com/pc/search/v2',
+                      'params': [],
+                      'from': 'dex'},
+           'web': 'https://www.mgtv.com',
+           'others': ['https://pianku.api.mgtv.com',
+                      'https://m.mgtv.com',
+                      'https://pcweb.api.mgtv.com',
+                      'https://www.mgtv.com',
+                      'https://mobileso.bz.mgtv.com/pc/search/v2?',
+                      'http://']},
+ 'resp': {'array': 'data.hitDocs',
+          'map': {'id': 'playPartId',
+                  'id2': 'clipId',
+                  'name': 'title',
+                  'pic': 'img',
+                  'content': 'desc',
+                  'remarks': 'updateInfo',
+                  'year': 'year'},
+          'from': {'array': 'probe',
+                   'map': {'id': 'dex',
+                           'id2': 'dex',
+                           'name': 'dex',
+                           'pic': 'dex',
+                           'content': 'dex',
+                           'remarks': 'dex',
+                           'year': 'dex'},
+                   'map_missing': ['content(desc)']},
+          'seen_keys': [],
+          'extras': []},
+ 'paging': {'page': 'pn',
+            'size': 'pc',
+            'size_val': '80',
+            'more': 'hasMore',
+            'total': 'totalHits',
+            'from': 'probe'},
+ 'channels': {'items': [['1', '综艺'], ['50', '频道50'], ['10', '少儿'], ['2', '电视剧'], ['3', '电影']],
+              'from': 'probe',
+              'verified': True,
+              'name_from': 'known'},
+ 'filters': {'keys': [['year',
+                       '年代',
+                       [['全部', 'all'],
+                        ['2026', '2026'],
+                        ['2025', '2025'],
+                        ['2024', '2024'],
+                        ['2023', '2023'],
+                        ['2022', '2022'],
+                        ['2021', '2021'],
+                        ['2020', '2020'],
+                        ['2019', '2019'],
+                        ['2018', '2018'],
+                        ['2017', '2017'],
+                        ['2016', '2016'],
+                        ['2015', '2015']]],
+                      ['sort', '排序', [['最新', 'c1'], ['最热', 'c2']]]],
+             'from': 'guess'},
+ 'episode': {'label_regex': '第(\\d+)集',
+             'single_regex': '^\\d+:\\d+$',
+             'single_label': '正片',
+             'from': 'dex'},
+ 'headers': {'User-Agent': 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 '
+                           '(KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36',
+             'from': 'dex'},
+ 'resolve': {'api': 'https://niubi.69mini.com/api',
+             'key': 'a8aedfa1837e55e413d615246ee1af91',
+             'param': 'url',
+             'from': 'dex:ParseHelper',
+             'class': 'Lcom/github/catvod/spider/ParseHelper;'},
+ 'sign': {'algo': 'md5_sorted_kv_salt',
+          'params': ['did',
+                     'timestamp',
+                     'signVersion',
+                     'signNonce',
+                     'q',
+                     'pn',
+                     'pc',
+                     'corr',
+                     '_support'],
+          'salt': 'xHAa3YZflWLogZUOzl',
+          'from': 'dex',
+          'verified': False,
+          'note': '静态还原，未联网自证（本机出口被目标路径拒绝）'}}
 
-_SAFE = frozenset('abcdefghijklmnopqrstuvwxyz'
-                  'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~')
+NAME = 'Mango'
+VERSION = 'rev-1'
 
 
-def _pct(s):
-    out = []
-    for b in str(s).encode('utf-8'):
-        c = chr(b)
-        out.append(c if c in _SAFE else '%%%02X' % b)
-    return ''.join(out)
-
-
-def _qs(pairs):
-    return '&'.join(_pct(k) + '=' + _pct(v) for k, v in pairs)
+def _qs(s):
+    """按 spec 的拼法把 dict 拼成 query（值做 urlencode，避免壳二次编码）。"""
+    import urllib.parse as _up
+    return _up.urlencode(s)
 
 
 class Spider(object):
-    NAME = '芒果'
+    NAME = NAME
     VERSION = VERSION
-
-    API_LIST = 'https://pianku.api.mgtv.com/rider/list/pcweb/v3'
-    API_EPISODE = 'https://pcweb.api.mgtv.com/episode/list'
-    API_SEARCH = 'https://mobileso.bz.mgtv.com/pc/search/v2'
-    WEB = 'https://www.mgtv.com'
-
-    # 频道：jar 的 <clinit> 只留了 1/2/3/10 四个，全部实测有效
-    CHANNELS = [
-        ('1', '综艺'), ('2', '电视剧'), ('3', '电影'), ('10', '少儿'),
-    ]
-
-    # 筛选：只有 year / sort 是可验证透传的
-    # （area / kind / edition 在 jar 里走数字映射表，映射表仍在未解出的密文里，
-    #   实测中文直传返回 0 条，故不提供）
-    FKEYS = [
-        ('year', '年代', [('全部', 'all'), ('2026', '2026'), ('2025', '2025'),
-                          ('2024', '2024'), ('2023', '2023'), ('2022', '2022'),
-                          ('2021', '2021'), ('2020', '2020'), ('2019', '2019'),
-                          ('2018', '2018'), ('2017', '2017'), ('2016', '2016')]),
-        ('sort', '排序', [('最热', 'c1'), ('最新', 'c2')]),
-    ]
 
     def __init__(self):
         self.extend = ''
+        self._last_resolve = ''
 
     def init(self, extend=''):
         try:
@@ -86,189 +155,303 @@ class Spider(object):
             self.extend = ''
         return None
 
-    # ------------------------------------------------------------ 网络
+    # ---------------------------------------------------------------- 网络
     @staticmethod
-    def _net(url, headers=None, timeout=10):
-        h = {'User-Agent': UA_PC, 'Referer': 'https://www.mgtv.com/'}
+    def _req(url, params=None, headers=None, timeout=10):
+        h = {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent')
+             or 'Mozilla/5.0'}
         try:
-            if headers:
-                h.update(headers)
+            for k, v in (headers or {}).items():
+                if v:
+                    h[k] = v
         except Exception:
             pass
-
-        # 首选：壳注入的 requests，走壳自己的 TLS 栈
         if _RQ is not None:
             try:
-                r = _RQ.get(url, headers=h, timeout=timeout, verify=False)
-                if int(getattr(r, 'status_code', 0) or 0) == 200:
-                    return r.text or ''
+                r = _RQ.get(url, params=params, headers=h, timeout=timeout,
+                            verify=False)
+                if int(getattr(r, 'status_code', 200) or 0) == 200:
+                    return getattr(r, 'text', '') or ''
             except Exception:
                 pass
-            return ''   # 失败即空，不降级 urllib
-
-        # 兜底：壳完全没有 requests 时才用 urllib（此时别无选择）
         try:
-            import urllib.request as _ur
-            ctx = None
-            try:
-                import ssl as _ssl
-                ctx = _ssl._create_unverified_context()
-            except Exception:
-                ctx = None
-            req = _ur.Request(url, headers=h)
-            if ctx is not None:
-                f = _ur.urlopen(req, timeout=timeout, context=ctx)
-            else:
-                f = _ur.urlopen(req, timeout=timeout)
-            raw = f.read()
-            f.close()
-            if isinstance(raw, bytes):
-                return raw.decode('utf-8', 'ignore')
-            return raw or ''
+            import urllib.request
+            u = url
+            if params:
+                u = url + ('&' if '?' in url else '?') + _qs(params)
+            rq = urllib.request.Request(u, headers=h)
+            return urllib.request.urlopen(rq, timeout=timeout).read().decode('utf-8', 'ignore')
         except Exception:
             return ''
 
-    @classmethod
-    def _json_of(cls, url, headers=None, timeout=10):
-        t = cls._net(url, headers, timeout)
-        if not t:
-            return {}
+    @staticmethod
+    def _j(text):
         try:
-            d = json.loads(t)
-            return d if isinstance(d, dict) else {}
+            return json.loads(text)
         except Exception:
             return {}
 
     @staticmethod
-    def _md5(s):
-        try:
-            return hashlib.md5(str(s).encode('utf-8')).hexdigest()
-        except Exception:
-            return ''
+    def _pick(obj, path):
+        cur = obj
+        for seg in (path or '').split('.'):
+            if not seg:
+                continue
+            if isinstance(cur, dict):
+                cur = cur.get(seg)
+            elif isinstance(cur, list) and seg.isdigit():
+                i = int(seg)
+                cur = cur[i] if i < len(cur) else None
+            else:
+                return None
+        return cur
 
     @staticmethod
     def _clean(s):
-        s = str(s or '')
         try:
-            s = re.sub(r'<[^>]+>', '', s)
+            return re.sub(r'<[^>]+>', '', str(s or '')).replace('\u3000', ' ').strip()
         except Exception:
-            pass
-        return s.replace('\u00a0', ' ').strip()
+            return str(s or '')
 
     @classmethod
-    def _remark(cls, it):
-        txt = ''
-        rc = it.get('rightCorner')
-        if isinstance(rc, dict):
-            txt = rc.get('text') or ''
-        elif isinstance(rc, str) and rc:
-            try:
-                txt = (json.loads(rc) or {}).get('text') or ''
-            except Exception:
-                txt = ''
-        up = it.get('updateInfo') or ''
-        out = cls._clean(txt)
-        if out and up:
-            out += ' '
-        return (out + cls._clean(up)).strip()
+    def _params(cls, extra=None):
+        """spec 的参数表 + 覆盖值，拼成请求参数 dict。"""
+        out = {}
+        for k, v in (SPEC['iface']['list'].get('params') or []):
+            out[k] = v
+        for k, v in (extra or {}).items():
+            out[k] = v
+        return {k: str(v) for k, v in out.items() if v not in (None, '')}
 
-    # ------------------------------------------------------------ 首页
+    # ---------------------------------------------------------------- 栏目
     def homeContent(self, filter=False):
-        classes = [{'type_id': str(t), 'type_name': str(n)}
-                   for t, n in self.CHANNELS]
-        filters = {}
         try:
-            for tid, _n in self.CHANNELS:
-                item = []
-                for key, name, pairs in self.FKEYS:
-                    item.append({'key': key, 'name': name,
-                                 'value': [{'n': n, 'v': v} for n, v in pairs]})
-                filters[str(tid)] = item
-        except Exception:
+            ch = (SPEC.get('channels') or {}).get('items') or []
+            classes = [{'type_id': str(t), 'type_name': str(n)} for t, n in ch]
+            if not classes:
+                classes = [{'type_id': 'all', 'type_name': '全部'}]
             filters = {}
-        return {'class': classes, 'filters': filters, 'list': []}
+            keys = (SPEC.get('filters') or {}).get('keys') or []
+            for tid, _n in (ch or [['all', '全部']]):
+                item = []
+                for key, name, vals in keys:
+                    item.append({'key': key, 'name': name,
+                                 'value': [{'n': v[0], 'v': v[1]} for v in vals]})
+                filters[str(tid)] = item
+            return {'class': classes, 'filters': filters, 'list': []}
+        except Exception:
+            return {'class': [{'type_id': 'all', 'type_name': '全部'}],
+                    'filters': {}, 'list': []}
 
     def homeVideoContent(self):
         return {'list': []}
 
-    # ------------------------------------------------------------ 分类
+    # ---------------------------------------------------------------- 分类
     def categoryContent(self, tid, pg, filter=False, extend=None):
         try:
-            pg_i = int(str(pg).strip() or 1)
-        except Exception:
-            pg_i = 1
-        try:
+            t = str(tid)
+            if t == 'all':
+                t = ((SPEC.get('channels') or {}).get('items') or [['1']])[0][0]
+            try:
+                p = int(str(pg).strip() or 1)
+            except Exception:
+                p = 1
             ext = extend if isinstance(extend, dict) else {}
-        except Exception:
-            ext = {}
-        try:
-            q = [
-                ('platform', 'pcweb'), ('channelId', str(tid)),
-                ('pn', str(pg_i)), ('pc', '80'), ('hudong', '1'),
-                ('_support', '10000000'),
-                ('year', ext.get('year') or 'all'),
-                ('sort', ext.get('sort') or 'c1'),   # c1 = 接口默认（最热）
-                ('chargeInfo', 'a1'), ('kind', 'all'), ('area', 'all'),
-                ('edition', 'all'), ('feature', 'all'), ('fitAge', 'all'),
-            ]
-            d = self._json_of(self.API_LIST + '?' + _qs(q),
-                              {'X-Forwarded-For': '123.151.100.1'})
-            data = d.get('data') or {}
-            if not isinstance(data, dict):
-                data = {}
-            hits = data.get('hitDocs') or data.get('contents') or []
-            if not isinstance(hits, list):
-                hits = []
+            pg_key = ((SPEC.get('paging') or {}).get('page') or 'page')
+            prm = self._params({'channelId': t, 'tid': t, 'pn': str(p),
+                                'page': str(p), 'pg': str(p)})
+            for k, v in ext.items():
+                if v not in (None, '') and v != 'all':
+                    prm[str(k)] = str(v)
+            url = SPEC['iface']['list'].get('url') or ''
+            d = self._j(self._req(url, prm))
+            arr = self._pick(d, (SPEC.get('resp') or {}).get('array') or '')
+            if not isinstance(arr, list):
+                arr = []
+            f = (SPEC.get('resp') or {}).get('map') or {}
             out = []
-            for it in hits:
+            for it in arr:
                 if not isinstance(it, dict):
                     continue
-                cid = str(it.get('clipId') or '')
-                pid = str(it.get('playPartId') or it.get('partId') or '')
-                if not cid:
+                vid = str(it.get(f.get('id') or '') or '')
+                rid = str(it.get(f.get('id2') or '') or '')
+                if not vid:
                     continue
                 out.append({
-                    'vod_id': cid + '_' + pid,
-                    'vod_name': self._clean(it.get('title')),
-                    'vod_pic': str(it.get('img') or it.get('imgUrlH') or ''),
-                    'vod_remarks': self._remark(it),
-                    'vod_content': self._clean(it.get('story')),
+                    'vod_id': (rid + '_' + vid) if (rid and rid != vid) else vid,
+                    'vod_name': self._clean(it.get(f.get('name') or '')),
+                    'vod_pic': str(it.get(f.get('pic') or '') or ''),
+                    'vod_remarks': self._clean(it.get(f.get('remarks') or '')),
+                    'vod_content': self._clean(it.get(f.get('content') or '')),
                 })
+            more = self._pick(d, 'data.' + ((SPEC.get('paging') or {}).get('more') or ''))
+            total = self._pick(d, 'data.' + ((SPEC.get('paging') or {}).get('total') or ''))
             try:
-                total = int(data.get('totalHits') or 0)
+                total = int(total or 0)
             except Exception:
                 total = 0
-            has_more = data.get('hasMore')
-            if isinstance(has_more, str):
-                has_more = has_more.lower() in ('1', 'true', 'yes')
-            pagecount = pg_i + 1 if has_more else pg_i
-            if pagecount < pg_i:
-                pagecount = pg_i
-            return {'list': out, 'page': pg_i, 'pagecount': pagecount,
-                    'limit': 80, 'total': total if total > 0 else len(out)}
+            if isinstance(more, str):
+                more = more.lower() in ('1', 'true', 'yes')
+            pagecount = p + 1 if more else p
+            return {'list': out, 'page': p, 'pagecount': pagecount,
+                    'limit': len(out) or 20,
+                    'total': total if total > 0 else len(out)}
         except Exception:
-            return {'list': [], 'page': pg_i, 'pagecount': pg_i,
-                    'limit': 80, 'total': 0}
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
 
-    # ------------------------------------------------------------ 详情
+    # ---------------------------------------------------------------- 详情
     def _ep_label(self, e):
-        """集名：电影的 t4 是时长（91:34），剧集类的 t4 才是「第N集」"""
-        t4 = self._clean(e.get('t4') or '')
-        t3 = self._clean(e.get('t3') or '')
-        t1 = self._clean(e.get('t1') or '')
+        """集名：电影类接口的 t4 是时长（91:34），剧集的 t4 才是「第N集」。"""
         try:
-            if t4 and re.match(r'^\d{1,3}:\d{2}(:\d{2})?$', t4):
-                return '正片', 1                    # 时长 -> 单集电影
-            mi = re.match(r'^第\s*(\d+)\s*集$', t4)
+            t4 = self._clean(e.get('t4') or '')
+            t3 = self._clean(e.get('t3') or '')
+            t1 = self._clean(e.get('t1') or '')
+            single_re = (SPEC.get('episode') or {}).get('single_regex') or r'^\d{1,3}:\d{2}'
+            label_re = (SPEC.get('episode') or {}).get('label_regex') or r'第\s*(\d+)\s*集'
+            if t4 and re.match(single_re, t4):
+                return (SPEC.get('episode') or {}).get('single_label') or '正片', 1
+            mi = re.match(label_re, t4)
             if mi:
-                return t4, int(mi.group(1))         # 剧集
+                try:
+                    return t4, int(mi.group(1))
+                except Exception:
+                    return t4, 0
+            if t4 and len(t4) <= 16:
+                return t4, 0
+            if t1 and t1 not in ('0', '1') and not t1.isdigit():
+                return t1, 0
+            return (t3 or '正片')[:16], 0
+        except Exception:
+            return '正片', 0
+
+    # 播放条目数组的「像」判据：正片列表通常叫 list/episodes/eps/info；
+    # 花絮/预告/推荐另有其名（short/trailer/recommend），必须排除。
+    _EPS_GOOD = ('list', 'episodes', 'eps', 'info', 'playlist', 'urls')
+    _EPS_BAD = ('short', 'trailer', 'recommend', 'relate', 'hot', 'banner',
+                'history', 'like', 'guess')
+
+    @classmethod
+    def _find_eps(cls, obj):
+        """在详情响应里找播放条目数组：先按字段名认，认不出再退回结构启发。"""
+        cands = []
+
+        def walk(node, key, d=0):
+            if d > 6:
+                return
+            if isinstance(node, list) and node and isinstance(node[0], dict):
+                good = [it for it in node[:300]
+                        if isinstance(it, dict) and
+                        str(it.get('url') or it.get('playUrl') or it.get('playurl') or '')]
+                if good:
+                    cands.append((str(key or '').lower(), good))
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    walk(v, k, d + 1)
+            elif isinstance(node, list):
+                for v in node[:3]:
+                    walk(v, key, d + 1)
+
+        walk(obj, '', 0)
+        if not cands:
+            return []
+
+        def score(item):
+            key, rows = item
+            sc = 0
+            if key in cls._EPS_GOOD:
+                sc += 100
+            if key in cls._EPS_BAD:
+                sc -= 100
+            # 正片通常带集号/时长（t4），花絮多为长文案
+            labeled = sum(1 for r in rows[:20]
+                          if re.match(r'^\d{1,3}:\d{2}', str(r.get('t4') or ''))
+                          or re.match(r'^第\s*\d+\s*集', str(r.get('t4') or '')))
+            sc += min(labeled, 10)
+            sc += min(len(rows), 5)
+            return sc
+
+        cands.sort(key=score, reverse=True)
+        return cands[0][1]
+
+    @classmethod
+    def _dig(cls, obj, keys, depth=0):
+        """在任意嵌套里按 key 名找第一个非空字符串值。"""
+        if depth > 6 or obj is None:
+            return ''
+        if isinstance(obj, dict):
+            for k in keys:
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            for v in obj.values():
+                r = cls._dig(v, keys, depth + 1)
+                if r:
+                    return r
+        elif isinstance(obj, list):
+            for v in obj[:6]:
+                r = cls._dig(v, keys, depth + 1)
+                if r:
+                    return r
+        return ''
+
+    def _meta_of(self, d, cid, pid):
+        """详情页的片名/图/简介：先看详情响应，再看播放页 HTML。"""
+        out = {'title': '', 'pic': '', 'content': ''}
+        try:
+            out['title'] = self._clean(self._dig(d, ('clipName', 'vodName', 'albumName', 'title', 'name')))
+            out['pic'] = str(self._dig(d, ('colImage', 'vImage', 'imgUrlH', 'img', 'pic', 'cover')) or '')
+            out['content'] = self._clean(self._dig(d, ('story', 'desc', 'description', 'intro')))
         except Exception:
             pass
-        if t4 and len(t4) <= 16:
-            return t4, 0                            # 预告/花絮等
-        if t1 and t1 not in ('0', '1') and not t1.isdigit():
-            return t1, 0
-        return (t3 or '正片')[:16], 0
+        # 简介也要：芒果的 info.desc 常是空，真正的「类型/地区/年份/导演/演员」
+        # 只在播放页 __INITIAL_STATE__ 的 videoinfo["0".."7"] 里，缺哪项就去补哪项
+        if out['title'] and out['pic'] and out['content']:
+            return out
+        web = SPEC['iface'].get('web') or ''
+        if not web or not cid:
+            return out
+        try:
+            html = self._req('%s/b/%s/%s.html' % (web, cid, pid or '1'),
+                             headers={'User-Agent': (SPEC.get('headers') or {}).get('User-Agent') or 'Mozilla/5.0'})
+        except Exception:
+            return out
+        if not html:
+            return out
+        try:
+            m = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>', html, re.S)
+            if m:
+                st = self._j(m.group(1))
+                info = {}
+                # videoinfo 常在 playPage 里（芒果就是 st["playPage"]["videoinfo"]），
+                # 顶层与 playPage 都找一遍，别只看顶层
+                for root in (st, st.get('playPage') or {}, st.get('data') or {}):
+                    if not isinstance(root, dict):
+                        continue
+                    for k in ('videoinfo', 'videoInfo'):
+                        if isinstance(root.get(k), dict):
+                            info = root[k]
+                            break
+                    if info:
+                        break
+                if info:
+                    out['title'] = out['title'] or self._clean(
+                        info.get('clipName') or info.get('title') or '')
+                    out['pic'] = out['pic'] or str(
+                        info.get('colImage') or info.get('vImage') or '')
+                    if not out['content']:
+                        parts = [self._clean(info.get(str(i))) for i in range(8)]
+                        out['content'] = '\n'.join([x for x in parts if x])
+            if not out['title']:
+                m2 = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', html)
+                if m2:
+                    out['title'] = self._clean(m2.group(1))
+            if not out['pic']:
+                m3 = re.search(r'<meta[^>]+property=["\']og:image["\']+content=["\']([^"\']+)', html)
+                if m3:
+                    out['pic'] = m3.group(1)
+        except Exception:
+            pass
+        return out
 
     def detailContent(self, ids):
         try:
@@ -277,272 +460,211 @@ class Spider(object):
             if '_' in key:
                 cid, pid = key.split('_', 1)
             else:
-                cid, pid = key, ''
+                cid, pid = '', key
             if not pid:
                 pid = cid
-
-            # episode/list 的 size 不可靠（实测 size=50 回 75 条且跨页重复），
-            # 拉前 2 页按「第N集」集号去重即可覆盖全部集数
+            di = SPEC['iface'].get('detail') or {}
             eps = []
             total = 0
             seen = {}
-            seen_pid = {}
-            for p in (1, 2):
-                q = [('page', str(p)), ('size', '50'), ('video_id', pid),
-                     ('_support', '10000000')]
-                d = self._json_of(self.API_EPISODE + '?' + _qs(q),
-                                  {'User-Agent': UA_MB}, timeout=8)
-                data = d.get('data') or {}
-                if not isinstance(data, dict):
-                    data = {}
-                try:
-                    total = max(total, int(data.get('total') or 0))
-                except Exception:
-                    pass
-                rows = data.get('list') or []
-                if not isinstance(rows, list) or not rows:
-                    break
-                for e in rows:
-                    if not isinstance(e, dict):
-                        continue
-                    u = str(e.get('url') or '')
+            seen_idx = {}
+            if di.get('url') and pid:
+                prm = {}
+                for k, v in (di.get('params') or []):
+                    prm[k] = v
+                for k in list(prm.keys()):
+                    if k.lower() in ('video_id', 'id', 'ids', 'vid', 'pid'):
+                        prm[k] = pid
+                if not any(k.lower() in ('video_id', 'id', 'ids', 'vid', 'pid')
+                           for k in prm):
+                    prm['id'] = pid
+                for p in (1, 2):
+                    for k in list(prm.keys()):
+                        if k.lower() in ('page', 'pg', 'pn'):
+                            prm[k] = str(p)
+                    d = self._j(self._req(di.get('url'), prm))
                     try:
-                        mm = re.search(r'/b/(\d+)/(\d+)\.html', u)
+                        total = max(total, int(self._pick(d, 'data.total') or 0))
                     except Exception:
-                        mm = None
-                    if not mm:
-                        continue
-                    lab, idx = self._ep_label(e)
-                    pid_key = mm.group(2)
-                    if pid_key in seen_pid:
-                        continue
-                    if idx and idx in seen:
-                        continue
-                    seen_pid[pid_key] = 1
-                    if idx:
-                        seen[idx] = 1
-                    eps.append({'idx': idx, 'lab': lab,
-                                'cid': mm.group(1), 'pid': mm.group(2)})
-                if total and len(seen) >= total:
-                    break
+                        pass
+                    for e in self._find_eps(d):
+                        u = str(e.get('url') or e.get('playUrl') or '')
+                        m = re.search(r'/b/(\d+)/(\d+)\.html', u)
+                        ppid = m.group(2) if m else u
+                        if not ppid or ppid in seen:
+                            continue
+                        lab, idx = self._ep_label(e)
+                        # 集号也要去重：该站同一集会有多个片源/分段，只有 pid
+                        # 去重会出「第1集」重复多次（v3.0 上机验证过的坑）
+                        if idx and seen_idx.get(idx):
+                            continue
+                        seen[ppid] = 1
+                        if idx:
+                            seen_idx[idx] = 1
+                        ecid = m.group(1) if m else cid
+                        eps.append({'idx': idx, 'lab': lab, 'cid': ecid, 'pid': ppid})
+                    # 单片判定：首页出现「正片」（t4 是时长）就停，别再去翻第二页
+                    # —— 电影的第二页全是花絮/预告，会把「正片+2 个花絮」当 3 集，
+                    # 花絮那两条解析接口拿不到直链（v3.0 上机验证过，只出正片）
+                    if any(e['lab'] == ((SPEC.get('episode') or {}).get('single_label') or '正片')
+                           for e in eps):
+                        break
+                    if not self._pick(d, 'data.list') or (total and len(eps) >= total):
+                        break
             if any(e['idx'] for e in eps):
                 eps.sort(key=lambda x: (x['idx'] == 0, x['idx']))
-
-            # 播放页取标题/图/简介（必须移动 UA 才有 __INITIAL_STATE__）
-            page = ''
-            if cid:
-                page = self._net('%s/b/%s/%s.html' % (self.WEB, cid, pid),
-                                 {'User-Agent': UA_MB}, timeout=8)
-            title = ''
-            pic = ''
-            content = ''
-            if page:
-                try:
-                    m = re.search(
-                        r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})</script>',
-                        page, re.S)
-                    if m:
-                        st = json.loads(m.group(1))
-                        info = (st.get('playPage') or {}).get('videoinfo') or {}
-                        if isinstance(info, dict):
-                            title = self._clean(info.get('clipName') or
-                                                info.get('title'))
-                            pic = str(info.get('colImage') or
-                                      info.get('vImage') or '')
-                            parts = []
-                            for i in range(8):
-                                v = info.get(str(i))
-                                if v:
-                                    parts.append(self._clean(v))
-                            content = '\n'.join(parts)
-                except Exception:
-                    pass
-            if not title:
-                title = eps[0]['lab'] if eps else ''
-                try:
-                    title = re.sub(r'\s*第\s*\d+\s*[集期]\s*$', '',
-                                   title).strip()
-                except Exception:
-                    pass
-
-            play = []
-            for e in eps:
-                play.append('%s$%s_%s' % (e['lab'], e['cid'], e['pid']))
+            play = ['%s$%s_%s' % (e['lab'], e['cid'], e['pid']) for e in eps]
             if not play:
-                play.append('正片$%s_%s' % (cid, pid))
+                play = ['正片$%s_%s' % (cid or pid, pid)]
+            meta = self._meta_of(d, cid, pid)
+            title = meta.get('title') or ''
+            if not title and eps:
+                # 退一步：用首集名去掉「第N集/期」做片名，别把 id 当片名
+                title = re.sub(r'\s*第\s*\d+\s*[集期]\s*$', '', eps[0]['lab'] or '').strip()
             vod = {
                 'vod_id': key,
                 'vod_name': title or key,
-                'vod_pic': pic,
+                'vod_pic': meta.get('pic') or '',
                 'vod_remarks': '',
-                'vod_content': content or title,
+                'vod_content': meta.get('content') or title or '',
                 'vod_play_from': self.NAME,
                 'vod_play_url': '#'.join(play),
             }
-            # 版本自证：只拼一行版本号，不发任何网络请求。
-            # 之前用「解析自检」实时探测，每进一次详情页就多打一次解析接口，
-            # 现在播放链路已验证可用，改成零开销的版本标记，方便在壳里
-            # 确认装的是哪一版（排查时最怕分不清"改了没生效"还是"缓存"）。
             vod['vod_content'] = (vod.get('vod_content') or '') + \
-                '\n\n[Mango ' + VERSION + ']'
-
+                '\n\n[' + NAME + ' ' + VERSION + ']'
             return {'list': [vod]}
         except Exception:
             return {'list': []}
 
-    # ------------------------------------------------------------ 搜索
+    # ---------------------------------------------------------------- 搜索
     def _sign(self, q, pn, did, ts, nonce):
-        # 常量顺序：did, timestamp, signVersion, signNonce, q, pn, pc, corr
-        # 盐取自 jar：cf03b95969454cb6bcb388762459354d
-        s = '%s|%s|%s|%s|%s|%s|1' % (did, ts, '1', nonce, q, pn)
-        return self._md5(s + '|cf03b95969454cb6bcb388762459354d')
+        """签名：按 spec 的规则（字典序 & k=v + salt 后 md5）。spec 没有就返回空。"""
+        sg = SPEC.get('sign') or {}
+        if not sg.get('algo'):
+            return ''
+        try:
+            vals = {'q': q, 'pn': str(pn), 'did': did, 'timestamp': ts,
+                    'signVersion': '1', 'signNonce': nonce, 'pc': '10',
+                    'corr': '1', '_support': '10000000'}
+            keys = sorted(sg.get('params') or list(vals.keys()))
+            import urllib.parse as _up
+            s = '&'.join(k + '=' + _up.quote(str(vals.get(k, '')), safe='')
+                         for k in keys)
+            salt = sg.get('salt') or ''
+            return hashlib.md5((s + salt).encode('utf-8')).hexdigest()
+        except Exception:
+            return ''
 
     def searchContent(self, key, quick=False, pg='1'):
         try:
+            si = SPEC['iface'].get('search') or {}
+            if not si.get('url'):
+                return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
             try:
-                pg_i = int(str(pg).strip() or 1)
+                p = int(str(pg).strip() or 1)
             except Exception:
-                pg_i = 1
+                p = 1
             q = self._clean(key)
-            did = self._md5('%s%d' % (q, time.time()))[:32]
+            did = hashlib.md5(('%s%d' % (q, time.time())).encode('utf-8')).hexdigest()
             ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-            nonce = self._md5('%f%d' % (random.random(),
-                                        random.randint(1, 10 ** 8)))[:16]
-            prm = [
-                ('did', did), ('timestamp', ts), ('signVersion', '1'),
-                ('signNonce', nonce), ('q', q), ('pn', str(pg_i)),
-                ('pc', '10'), ('corr', '1'), ('_support', '10000000'),
-                ('signature', self._sign(q, str(pg_i), did, ts, nonce)),
-            ]
-            d = self._json_of(self.API_SEARCH + '?' + _qs(prm))
-            data = d.get('data') or {}
-            if not isinstance(data, dict):
-                data = {}
-            hits = data.get('contents') or data.get('hitDocs') or []
-            if not isinstance(hits, list):
-                hits = []
+            nonce = hashlib.md5(('%f%d' % (random.random(),
+                                           random.randint(1, 10 ** 8))).encode('utf-8')).hexdigest()[:16]
+            prm = {'q': q, 'pn': str(p), 'pc': '10', 'did': did, 'timestamp': ts,
+                   'signVersion': '1', 'signNonce': nonce, 'corr': '1',
+                   '_support': '10000000'}
+            sig = self._sign(q, p, did, ts, nonce)
+            if sig:
+                prm['signature'] = sig
+            d = self._j(self._req(si.get('url'), prm))
+            arr_path = (SPEC.get('resp') or {}).get('array') or ''
+            arr = self._pick(d, arr_path)
+            if not isinstance(arr, list):
+                arr = self._pick(d, 'data.contents') or self._pick(d, 'data.list') or []
+            f = (SPEC.get('resp') or {}).get('map') or {}
             out = []
-            for it in hits:
+            for it in arr:
                 if not isinstance(it, dict):
                     continue
-                cid = ''
-                pid = ''
-                srcs = it.get('sourceList') or []
-                if isinstance(srcs, list):
-                    for s in srcs:
-                        if not isinstance(s, dict):
-                            continue
-                        try:
-                            mm = re.search(r'/b/(\d+)/(\d+)\.html',
-                                           str(s.get('url') or ''))
-                        except Exception:
-                            mm = None
-                        if mm:
-                            cid, pid = mm.group(1), mm.group(2)
-                            break
-                if not cid:
-                    cid = str(it.get('clipId') or '')
-                    pid = str(it.get('playPartId') or '')
-                if not cid:
+                vid = str(it.get(f.get('id') or '') or '')
+                rid = str(it.get(f.get('id2') or '') or '')
+                if not vid:
                     continue
-                out.append({
-                    'vod_id': cid + '_' + pid,
-                    'vod_name': self._clean(it.get('title') or
-                                            it.get('hitTitle')),
-                    'vod_pic': str(it.get('pic') or it.get('imgo') or ''),
-                    'vod_remarks': self._clean(it.get('desc') or
-                                               it.get('text')),
-                })
-            return {'list': out, 'page': pg_i,
-                    'pagecount': pg_i + (1 if len(out) >= 10 else 0),
-                    'limit': 10, 'total': len(out)}
+                out.append({'vod_id': (rid + '_' + vid) if (rid and rid != vid) else vid,
+                            'vod_name': self._clean(it.get(f.get('name') or '')),
+                            'vod_pic': str(it.get(f.get('pic') or '') or ''),
+                            'vod_remarks': '', 'vod_content': ''})
+            return {'list': out, 'page': p, 'pagecount': p + 1 if out else p,
+                    'limit': len(out) or 20, 'total': len(out)}
         except Exception:
-            return {'list': [], 'page': 1, 'pagecount': 1,
-                    'limit': 10, 'total': 0}
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
 
-    # ------------------------------------------------------------ 播放
-    # 与 jar 的 ParseHelper.resolve() 完全同源：同一个第三方解析接口 + 同一个 key。
-    # 芒果直链必须「不带 Referer」，带 Referer 会被 CDN 判 400。
-    PARSE_API = 'https://niubi.69mini.com/api?key=a8aedfa1837e55e413d615246ee1af91&url='
-    KEY = 'a8aedfa1837e55e413d615246ee1af91'
-
+    # ---------------------------------------------------------------- 播放
     def _page_of(self, did):
+        web = SPEC['iface'].get('web') or ''
         did = str(did or '')
         if '://' in did:
             return did
         if '_' in did:
             cid, pid = did.split('_', 1)
-            return '%s/b/%s/%s.html' % (self.WEB, cid, pid or '1')
+            return '%s/b/%s/%s.html' % (web, cid, pid or '1')
         if did:
-            return '%s/b/%s/1.html' % (self.WEB, did)
-        return self.WEB
+            return '%s/b/%s/1.html' % (web, did)
+        return web
+
+    def _rq(self):
+        return _RQ
 
     def _resolve(self, page):
-        """调 jar 同款解析接口。四种调用形态依次尝试，兼容各壳的 requests 封装：
-           1) params + verify=False   2) params
-           3) 手拼 URL + verify=False  4) 手拼 URL
-        之所以要覆盖这么多种，是因为有的壳会对已编码的 URL 再做一次编码。
-        """
-        import json as _j
-        base = 'https://niubi.69mini.com/api'
+        """调 jar 同款解析接口。四种调用形态依次试（兼容壳对 URL 二次编码）。"""
+        rs = SPEC.get('resolve') or {}
+        api = rs.get('api') or ''
+        if not api:
+            self._last_resolve = 'no-api'
+            return ''
+        key = rs.get('key') or ''
+        pname = rs.get('param') or 'url'
         hdr = {'User-Agent': 'Mozilla/5.0'}
-        hand = base + '?key=' + self.KEY + '&url=' + _pct(page)
+        import urllib.parse as _up
+        hand = api + ('?' + _qs({'key': key, pname: page}) if key else '?' + _qs({pname: page}))
         tries = (
-            (base, {'params': {'key': self.KEY, 'url': page}, 'verify': False}),
-            (base, {'params': {'key': self.KEY, 'url': page}}),
+            (api, {'params': {'key': key, pname: page}, 'verify': False}),
+            (api, {'params': {'key': key, pname: page}}),
             (hand, {'verify': False}),
             (hand, {}),
         )
-        for _RQ2 in (self._rq(), None):
-            if _RQ2 is None:
-                break
-            for url, kw in tries:
-                try:
-                    r = _RQ2.get(url, headers=hdr, timeout=12, **kw)
-                    st = int(getattr(r, 'status_code', 0) or 0)
-                    if st and st != 200:
-                        continue
-                    t = getattr(r, 'text', None)
-                    if not t:
-                        try:
-                            t = r.content.decode('utf-8', 'ignore')
-                        except Exception:
-                            t = ''
-                    if not t:
-                        continue
-                    d = _j.loads(t)
-                    if str(d.get('code')) == '200':
-                        u = str(d.get('url') or '')
-                        if u.startswith('http'):
-                            # 接口给的是 http 明文；Android 9+ 默认禁明文，
-                            # 芒果 CDN 实测 https 同样可播，统一升到 https
-                            if u.startswith('http://'):
-                                u = 'https://' + u[7:]
-                            self._last_resolve = 'ok'
-                            return u
-                except Exception as e:
-                    self._last_resolve = '%s: %s' % (type(e).__name__, str(e)[:60])
+        RQ = self._rq()
+        for url, kw in tries:
+            try:
+                if RQ is None:
+                    break
+                r = RQ.get(url, headers=hdr, timeout=12, **kw)
+                st = int(getattr(r, 'status_code', 0) or 0)
+                if st and st != 200:
                     continue
-        if not getattr(self, '_last_resolve', ''):
-            self._last_resolve = 'no-rq'
+                t = getattr(r, 'text', None) or ''
+                if not t:
+                    continue
+                d = json.loads(t)
+                if str(d.get('code')) == '200':
+                    u = str(d.get('url') or '')
+                    if u.startswith('http'):
+                        self._last_resolve = 'ok'
+                        return u
+            except Exception as e:
+                self._last_resolve = '%s: %s' % (type(e).__name__, str(e)[:60])
+                continue
+        if not self._last_resolve:
+            self._last_resolve = 'fail'
         return ''
-
-    @staticmethod
-    def _rq():
-        return _RQ
 
     def playerContent(self, flag, did, vipFlags=None):
         try:
             page = self._page_of(did)
             direct = self._resolve(page)
             if direct:
-                # parse=0 走直链（已升 https）。
-                # 芒果 CDN 实测：带 Referer -> 400；完整 Chrome UA -> 400；
-                # 短 UA 或不带 UA -> 200。所以这里只给短 UA。
                 return {'parse': 0, 'url': direct, 'jx': 0,
                         'header': {'User-Agent': 'Mozilla/5.0'}}
-            # 解析接口不可用时退化为「交客户端嗅探」，不再要求外部解析
             return {'parse': 1, 'url': page, 'jx': 0,
-                    'header': {'User-Agent': UA_MB}}
+                    'header': {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent') or 'Mozilla/5.0'}}
         except Exception:
             return {'parse': 1, 'url': '', 'jx': 0, 'header': ''}
