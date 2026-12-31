@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AppHT  ——  tvtool 解析 JAR 还原器生成（0.24.0）
+"""AppHT  ——  tvtool 解析 JAR 还原器生成（0.24.1）
 
 来源：spider-tbox-20261202f.jar  Lcom/github/catvod/spider/AppHT;
 站点类型：私有签名协议（threepart）
@@ -24,7 +24,7 @@ TODO: host 运行时优先从下发配置取，配置挂了可用 SPEC["hosts"][
 import json
 import time
 
-VERSION = '0.24.0'
+VERSION = '0.24.1'
 
 SPEC = {'name': 'AppHT',
  'class': 'Lcom/github/catvod/spider/AppHT;',
@@ -62,9 +62,21 @@ SPEC = {'name': 'AppHT',
                                     '年份': 'vodYear'}},
             'detail': {'id_param': 'id',
                        'cover': 2,
-                       'content': 4,
+                       'content': 6,
                        'lines': 29,
-                       'episodes': {'items': 1, 'name': 2, 'id': 4, 'line_name': 3, 'from': 10}},
+                       'name': 9,
+                       'actor': 25,
+                       'director': 12,
+                       'area': 1,
+                       'year': 18,
+                       'remarks': 26,
+                       'episodes': {'items': 1,
+                                    'num': 2,
+                                    'title': 3,
+                                    'id': 4,
+                                    'play_from': 9,
+                                    'line_name': 11,
+                                    'from': 10}},
             'search': {'key_param': 'searchKeys', 'page_size': 21},
             'play': {'id_param': 'playUrl', 'url': 1}},
  'paths': {'category': '/api/v3/drama/getCategory?orderBy=type_id',
@@ -119,7 +131,7 @@ SPEC = {'name': 'AppHT',
                  'name': '纪录片',
                  'converUrl': '{"class":"","area":"\\u5927\\u9646,\\u9999\\u6e2f,\\u53f0\\u6e7e,\\u7f8e\\u56fd,\\u6cd5\\u56fd,\\u82f1\\u56fd,\\u65e5\\u672c,\\u97e9\\u56fd,\\u5fb7\\u56fd,\\u6cf0\\u56fd,\\u5370\\u5ea6,\\u610f\\u5927\\u5229,\\u897f\\u73ed\\u7259,\\u52a0\\u62ff\\u5927,\\u5176\\u4ed6","lang":"\\u56fd\\u8bed,\\u82f1\\u8bed,\\u7ca4\\u8bed,\\u95fd\\u5357\\u8bed,\\u97e9\\u8bed,\\u65e5\\u8bed,\\u6cd5\\u8bed,\\u5fb7\\u8bed,\\u5176\\u5b83","year":"2027,2026,2025,2024,2023,2022,2021,2020,2019,2018,2017,2016,2015,2014,2013,2012,2011,2010,2009,2008,2007,2006,2005,2004,2003,2002,2001,2000","star":"","director":"","state":"","version":"","extend_sort":"\\u6700\\u65b0,\\u6700\\u70ed,\\u597d\\u8bc4"}'}],
  'todo': ['host 运行时优先从下发配置取，配置挂了可用 SPEC["hosts"]["main"]'],
- 'verified': {'items': 21, 'cats': 8, 'first_keys': [1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15]}}
+ 'verified': {'items': 21, 'cats': 8, 'first_keys': [1, 2, 3, 4, 5, 7, 9, 10, 12, 13, 14, 15]}}
 
 # ------------------------------------------------------------------ base64
 
@@ -924,82 +936,90 @@ class Spider(object):
             did = str(ids or '')
         dm = (SPEC.get('fields') or {}).get('detail') or {}
 
-        def _mk(frm, x):
-            """对应 jar 的 b64encode(JSONObject)：vodPlayFrom 在前、playUrl 在后。
+        def _vd(x, frm=''):
+            """集 id 的写法：P1 包成 base64(JSON)，其余形态原样。"""
+            return b64encode(json.dumps({'vodPlayFrom': str(frm or ''), 'playUrl': str(x or '')}, ensure_ascii=False, separators=(',', ':')))
 
-            键顺序必须与 jar 一致（LinkedHashMap 保序），否则同一个集 id 会生成
-            两个不同 pid，壳侧的缓存与壳内去重都会各算一遍。
-            """
+        def _f(d, key, dflt):
+            v = d.get(key)
             try:
-                obj = {'vodPlayFrom': str(frm or ''), 'playUrl': str(x or '')}
-                return b64encode(json.dumps(obj, ensure_ascii=False,
-                                            separators=(',', ':')))
+                return int(v if v not in (None, '') else dflt)
             except Exception:
-                return str(x or '')
+                return dflt
 
         raw = self._send(str((SPEC.get('paths') or {}).get('detail') or ''),
                          self._body({str(dm.get('id_param') or 'id'): did}), proto=True)
         api = self._api(raw)
-        vod = {'vod_id': did, 'vod_name': '', 'vod_pic': '', 'vod_remarks': '',
-               'vod_content': '', 'vod_play_from': '', 'vod_play_url': ''}
         hit = self._cache.get(did) or {}
-        vod['vod_name'] = hit.get('vod_name') or ''
-        vod['vod_pic'] = hit.get('vod_pic') or ''
-        vod['vod_remarks'] = hit.get('vod_remarks') or ''
+        vod = {'vod_id': did, 'vod_name': '', 'vod_pic': '', 'vod_actor': '',
+               'vod_director': '', 'vod_area': '', 'vod_year': '', 'vod_remarks': '',
+               'vod_content': '', 'vod_play_from': '', 'vod_play_url': ''}
         if not api:
+            vod['vod_name'] = hit.get('vod_name') or did
+            vod['vod_pic'] = hit.get('vod_pic') or ''
+            vod['vod_remarks'] = hit.get('vod_remarks') or ''
             return {'list': [vod]}
-        cov = pb_first(api, int(dm.get('cover') or 2))
+        # 元信息：字段号全部来自 SPEC（默认值取自 smali 实测，不是猜的）
+        for key, dflt in (('name', 9), ('actor', 25), ('director', 12), ('area', 1),
+                          ('year', 18), ('remarks', 26), ('content', 6)):
+            f = _f(dm, key, dflt)
+            v = to_text(pb_first(api, f)) if f else ''
+            if v:
+                vod['vod_' + key] = v
+        cov = pb_first(api, _f(dm, 'cover', 2))
         if cov:
             p = self._pic(cov)
             if p:
                 vod['vod_pic'] = p
-        for k in ('content', 'intro', 'desc'):
-            f = dm.get(k)
-            if f:
-                s = to_text(pb_first(api, int(f)))
-                if s:
-                    vod['vod_content'] = s
-                    break
+        if not vod['vod_name']:
+            vod['vod_name'] = hit.get('vod_name') or ''
+        if not vod['vod_pic']:
+            vod['vod_pic'] = hit.get('vod_pic') or ''
+        if not vod['vod_remarks']:
+            vod['vod_remarks'] = hit.get('vod_remarks') or ''
+        # ---- 剧集：外层 v29 是「集」数组，同一条线路的每一集各占一条。
+        # 必须先按线路名分组聚合：否则 N 集 × M 条线路会摊成 N*M 条线路，
+        # 壳里显示成一排重复的线路名（实测 214 条 → 6 条线路 × 36 集）。
         em = dm.get('episodes') or {}
-        eps = []
-        for line in pb_all(api, int(dm.get('lines') or 29)):
+        i_sub = _f(em, 'items', 1)
+        i_num = _f(em, 'num', 2)
+        i_title = _f(em, 'title', 3)
+        i_id = _f(em, 'id', 4)
+        i_from = _f(em, 'play_from', 9)
+        i_tag = _f(em, 'from', 10)
+        i_lname = _f(em, 'line_name', 11)
+        groups = {}
+        for line in pb_all(api, _f(dm, 'lines', 29)):
             if not isinstance(line, (bytes, bytearray)):
                 continue
             lt = pb_parse(line)
-            lname = to_text(pb_first(line, int(em.get('line_name') or 3)))
-            # 三层命名要分清（jar 里就是这么分工的，混用会播不出来）：
-            #   play_from(f9)  = 线路来源标识，只进播放参数表，不进显示名
-            #   from(f10)      = 线路显示名（壳里看到的那一行）
-            #   line_name(f3)  = 清晰度（HD 一类），仅作兜底
-            # 显示名与来源不同时 jar 会拼成「K蓝光 (Ksvideo)」，这里对齐。
-            lfrom = to_text(pb_first(line, int(em.get('play_from') or 9)))
-            ltag = to_text(pb_first(line, int(em.get('from') or 10)))
-            lflag = ltag or lfrom or lname or ''
+            lfrom = to_text(pb_first(line, i_from))
+            ltag = to_text(pb_first(line, i_tag))
+            lname = to_text(pb_first(line, i_lname))
+            disp = ltag or lfrom or lname or ('线路%d' % (len(groups) + 1))
             if lfrom and ltag and lfrom != ltag:
-                lflag = '%s (%s)' % (ltag, lfrom)
-            plist = []
-            for ep in (lt.get(int(em.get('items') or 1)) or []):
-                if not isinstance(ep, (bytes, bytearray)):
+                disp = '%s (%s)' % (ltag, lfrom)
+            plist = groups.setdefault(disp, [])
+            subs = lt.get(i_sub) or []
+            if subs:
+                for ep in subs:
+                    if not isinstance(ep, (bytes, bytearray)):
+                        continue
+                    pid = to_text(pb_first(ep, i_id))
+                    if not pid:
+                        continue
+                    en = to_text(pb_first(ep, i_num)) or to_text(pb_first(ep, i_title))
+                    plist.append('%s$%s' % (en or ('第%d集' % (len(plist) + 1)),
+                                            _vd(pid, lfrom or disp)))
+            else:
+                pid = to_text(pb_first(line, i_id))
+                if not pid:
                     continue
-                en = to_text(pb_first(ep, int(em.get('name') or 2)))
-                ep_id = to_text(pb_first(ep, int(em.get('id') or 4)))
-                if not ep_id:
-                    continue
+                en = to_text(pb_first(line, i_num)) or to_text(pb_first(line, i_title))
                 plist.append('%s$%s' % (en or ('第%d集' % (len(plist) + 1)),
-                                        _mk(lfrom or lflag, ep_id)))
-            if not plist:
-                pid = to_text(pb_first(line, int(em.get('id') or 4)))
-                if pid:
-                    en = to_text(pb_first(line, int(em.get('name') or 2))) or '正片'
-                    plist.append('%s$%s' % (en, _mk(lfrom or lflag, pid)))
-            if plist:
-                eps.append({'name': lflag or lname or ('线路%d' % (len(eps) + 1)),
-                            'urls': plist, 'from': lflag or lname})
-        froms = []
-        urls = []
-        for e in eps:
-            froms.append(e['name'])
-            urls.append('#'.join(e['urls']))
+                                        _vd(pid, lfrom or disp)))
+        froms = [k for k, v in groups.items() if v]
+        urls = ['#'.join(v) for k, v in groups.items() if v]
         if froms:
             vod['vod_play_from'] = '$$$'.join(froms)
             vod['vod_play_url'] = '$$$'.join(urls)
