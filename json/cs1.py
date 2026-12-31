@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.18.97）
+"""Mango  ——  tvtool 解析 JAR 反混淆还原器生成（0.18.99）
 
 来源：baipiaoya.jar  Lcom/github/catvod/spider/Mango;
 常量解密：415/425（密钥 Bpy#7f3a9c21e58d04b6）
@@ -112,6 +112,9 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
                         ['2015', '2015']]],
                       ['sort', '排序', [['最新', 'c1'], ['最热', 'c2']]]],
              'from': 'guess'},
+ 'meta_api': {'url': 'https://pcweb.api.mgtv.com/video/info',
+              'params': [['vid', '{pid}'], ['cid', '{cid}']],
+              'pick': 'data.info.detail'},
  'episode': {'label_regex': '第(\\d+)集',
              'single_regex': '^\\d+:\\d+$',
              'single_label': '正片',
@@ -140,7 +143,7 @@ SPEC = {'schema': 'tvtool.rev.spec/1',
           'note': '静态还原，未联网自证（本机出口被目标路径拒绝）'}}
 
 NAME = 'Mango'
-VERSION = '0.18.97'
+VERSION = '0.18.99'
 
 
 def _qs(s):
@@ -403,29 +406,75 @@ class Spider(object):
                     return r
         return ''
 
+    def _parse_meta(self, out):
+        """把「类型：… / 地区：… / 年份：…」这几行抽成单列字段。
+
+        芒果详情响应给的是整段拼串（类型/地区/[年份]/导演/演员/简介），壳的详情页
+        却有独立的「年份/地区/类型」栏位，只给拼串那几个栏位是空的。这里就地解析，
+        不额外发请求；抽不到就留空，宁缺不编。
+        """
+        try:
+            for line in (out.get('content') or '').splitlines():
+                m2 = re.match(r'^(\u7c7b\u578b|\u5730\u533a|\u5e74\u4efd)\s*[\uff1a:]\s*(.+)$',
+                              line.strip())
+                if not m2:
+                    continue
+                k, v = m2.group(1), m2.group(2).strip()
+                if k == '\u7c7b\u578b' and not out.get('type'):
+                    out['type'] = v
+                elif k == '\u5730\u533a' and not out.get('area'):
+                    out['area'] = v
+                elif k == '\u5e74\u4efd' and not out.get('year'):
+                    out['year'] = v
+        except Exception:
+            pass
+        return out
+
     def _meta_of(self, d, cid, pid):
         """详情页的片名/图/简介：先看详情响应，再看播放页 HTML。"""
-        out = {'title': '', 'pic': '', 'content': ''}
+        out = {'title': '', 'pic': '', 'content': '',
+               'type': '', 'area': '', 'year': ''}
+        # 0) 站点元数据接口（known 表给的模板，如芒果 video/info?vid&cid）：
+        #    一次请求就能拿到题材/地区/上映日期，比从简介拼串里抠准
         try:
-            out['title'] = self._clean(self._dig(d, ('clipName', 'vodName', 'albumName', 'title', 'name')))
-            out['pic'] = str(self._dig(d, ('colImage', 'vImage', 'imgUrlH', 'img', 'pic', 'cover')) or '')
-            out['content'] = self._clean(self._dig(d, ('story', 'desc', 'description', 'intro')))
+            ma = SPEC.get('meta_api') or {}
+            if ma.get('url') and pid:
+                prm = {}
+                for k, v in (ma.get('params') or []):
+                    prm[k] = str(v).replace('{pid}', str(pid)).replace('{cid}', str(cid or pid))
+                jj = self._j(self._req(ma.get('url'), prm))
+                det = self._pick(jj, ma.get('pick') or 'data.info.detail')
+                if isinstance(det, dict) and det:
+                    out['type'] = self._clean(det.get('kind') or det.get('fstlvlType') or '')
+                    out['area'] = self._clean(det.get('area') or '')
+                    rt = str(det.get('releaseTime') or '')
+                    out['year'] = (re.search(r'(19|20)\d{2}', rt).group(0)
+                                   if re.search(r'(19|20)\d{2}', rt) else '')
+                    out['title'] = self._clean(det.get('clipName') or det.get('plName') or '')
+                    out['pic'] = str(det.get('clipImage') or det.get('plImage') or '')
+                    out['content'] = self._clean(det.get('story') or '')
+        except Exception:
+            pass
+        try:
+            out['title'] = out['title'] or self._clean(self._dig(d, ('clipName', 'vodName', 'albumName', 'title', 'name')))
+            out['pic'] = out['pic'] or str(self._dig(d, ('colImage', 'vImage', 'imgUrlH', 'img', 'pic', 'cover')) or '')
+            out['content'] = out['content'] or self._clean(self._dig(d, ('story', 'desc', 'description', 'intro')))
         except Exception:
             pass
         # 简介也要：芒果的 info.desc 常是空，真正的「类型/地区/年份/导演/演员」
         # 只在播放页 __INITIAL_STATE__ 的 videoinfo["0".."7"] 里，缺哪项就去补哪项
         if out['title'] and out['pic'] and out['content']:
-            return out
+            return self._parse_meta(out)
         web = SPEC['iface'].get('web') or ''
         if not web or not cid:
-            return out
+            return self._parse_meta(out)
         try:
             html = self._req('%s/b/%s/%s.html' % (web, cid, pid or '1'),
                              headers={'User-Agent': (SPEC.get('headers') or {}).get('User-Agent') or 'Mozilla/5.0'})
         except Exception:
-            return out
+            return self._parse_meta(out)
         if not html:
-            return out
+            return self._parse_meta(out)
         try:
             m = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>', html, re.S)
             if m:
@@ -460,7 +509,7 @@ class Spider(object):
                     out['pic'] = m3.group(1)
         except Exception:
             pass
-        return out
+        return self._parse_meta(out)
 
     def detailContent(self, ids):
         try:
@@ -536,6 +585,9 @@ class Spider(object):
                 'vod_pic': meta.get('pic') or '',
                 'vod_remarks': '',
                 'vod_content': meta.get('content') or title or '',
+                'type_name': meta.get('type') or '',
+                'vod_area': meta.get('area') or '',
+                'vod_year': meta.get('year') or '',
                 'vod_play_from': self.NAME,
                 'vod_play_url': '#'.join(play),
             }
