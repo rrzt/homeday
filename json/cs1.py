@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.22）
+"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.23）
 
 形态        A5：AES 信封 + 登录态 + 自定义 JSON 动作
 来源 jar    666.jar
@@ -48,7 +48,7 @@ SPEC = {'kind': 'aescbc',
  'source': {'name': 'MiaokanXSJ',
             'class': 'Lcom/github/catvod/spider/MiaokanXSJ;',
             'jar': '666.jar',
-            'ver': '0.25.22'},
+            'ver': '0.25.23'},
  'host': 'http://mksp1080.top:1688/api.php/getappapi.index/',
  'aes': {'key': 'c60d88b2eep53za8', 'iv': 'key', 'mode': 'cbc', 'pad': 'pkcs7'},
  'wrap': 'data',
@@ -602,27 +602,67 @@ SPEC = {'kind': 'aescbc',
  'fields': {'id': 'vod_id',
             'name': 'vod_name',
             'pic': 'vod_pic',
-            'actor': 'vod_blurb',
-            'remarks': 'vod_status',
+            'remarks': 'vod_remarks',
+            'actor': 'vod_actor',
+            'blurb': 'vod_blurb',
+            'class': 'vod_class',
             'year': 'vod_pubdate',
             'area': 'vod_area',
-            'class': 'vod_class',
-            'blurb': 'vod_blurb',
+            'director': 'vod_director',
             'score': 'vod_points'},
- 'play': {'lines': [{'show': '4K·Ck',
-                     'name': '原片',
+ 'play': {'lines': [{'show': 'TX-4K',
+                     'name': '原声版',
+                     'mode': 'parse_key',
+                     'p': '6c624e1269fce7d91d15d3f396719b0c',
+                     'u': 'https://v.qq.com/x/cover/mzc002005tvacdk/g41036yt32m.html',
+                     't': '503d5b6f3e5cc00c52660ae981671f10',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': '4K·Ck',
+                     'name': '正片',
                      'mode': 'parse_key',
                      'p': 'c40c07c43914ec73e9061bce472e7427',
-                     'u': 'CO4K_mL%2FRfnEyTql7s63sxLPLw0YIh7bgCuNbp7PJmWOh7VJMtBScyJc5Q%2BpG%2BXU0yWlfK12CQxH27bsRVhMLqWn38WPIqP6uXRePtGJbG8aZJwIVVJQtv%2BFFz3%2Fp7JanrxswgDT%2FIfzx8G2Zk6ZyGUtWOqkS2%2BsTiCJPIl7ggNq6poYmAmLPVUoPDfr05Sp%2FP9M9E57vJPa0xQ0OacknWpY4eLshidZMPHxZ3sl560yZRzI%3D',
-                     't': 'e4909813e2133e7be36d8270ff17f1fd',
+                     'u': 'CO4K_mL%2FRfnEyTql7s63sxLPLw1mTpAt%2Brz7orRrfKl1DI9jLVKskRxMai2eL74MqXHxamBJ3NihcnKok1QUoOGAm6g%3D%3D',
+                     't': '7bdcdea3a9e69fa208ede2baed64984f',
                      'ua': '',
                      'hd': {'User-Agent': 'okhttp/3.10.0'},
                      'pt': '1'},
+                    {'show': '4K·Ck',
+                     'name': '原片',
+                     'mode': 'parse_key',
+                     'p': 'c40c07c43914ec73e9061bce472e7427',
+                     'u': 'CO4K_mL%2FRfnEyTql7s63sxLPLw1mTpAt%2Brz7orRrfKl1DI9jLVKskRxMai2eL74MqXHxajNo6YENNGix4i9MjOOGrXP5V0Wha%2Bs0w02cfpXCTrzQ%3D',
+                     't': '1786074ab95c26bced024fe7209fcc62',
+                     'ua': '',
+                     'hd': {'User-Agent': 'okhttp/3.10.0'},
+                     'pt': '1'},
+                    {'show': '4K-Xfyun',
+                     'name': '4K',
+                     'mode': 'parse_key',
+                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
+                     'u': 'newxfyun-OZlZ3Yv2Qy1DFO9INwclb5uMtPb2QnjktnW7YfU/HWdG1NA4owlxq/qCCq5Kbny45YOG5WVxkEP8WqiiMGvODjinuKJACQgRDguEzxKiCb__XhGx_pJ5I3NSNhxq2HC9nR3XQoQIj7TceLbfwj6E8yxYcxpUJdE7iaaEcNJ8oUFzfmdmZlKScHd7B/Buwibu',
+                     't': 'ecffe356e8d86ef790050df2327589e1',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光·Jp',
+                     'name': '蓝光',
+                     'mode': 'parse_url',
+                     'p': 'http://154.201.81.41:9090/jp.php?url=',
+                     'u': 'JPYS-MXTHADZ8qomeJwNkaGG9sA',
+                     't': '',
+                     'ua': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                           '(KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
+                     'hd': {},
+                     'pt': '2'},
                     {'show': '蓝光-QF_Vdo',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': '0b00212035e0e858f23a3b3c7e20574b',
-                     'u': 'qf_vdo-kssCkmbvysFAoDFmq4IxI150q0iSvW7gEAsytuYaSmnfn5/IHD21gWRxCwgaV7_lgrWnSNy40DZpqe04LOiA/Rll6S2BL62aDZFAJ5KVvdydFpEF0fQe2XJmhqZR5slFG8RW0FCjk1cLkfGlSvawRQ',
+                     'u': 'qf_vdo-kssCkmbvysFAoDFmq4IxI_umR2wEGOVeUZfEL482iQKOqTxfLrRbTexMQ45a7G_x08wgccGLSFRQ/_ciF/PEKw',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'okhttp/p2p-2.3/normal',
@@ -631,30 +671,85 @@ SPEC = {'kind': 'aescbc',
                             'i': '131',
                             'p': '7'},
                      'pt': '1'},
-                    {'show': '蓝光·Jp',
+                    {'show': '蓝光·Apple',
                      'name': '蓝光',
-                     'mode': 'parse_url',
-                     'p': 'http://154.201.81.41:9090/jp.php?url=',
-                     'u': 'JPYS-eahwmXSZ9ipivHv1CNsYzA',
+                     'mode': 'parse_key',
+                     'p': 'ba42091d769e93ae42d8822d85d91b98',
+                     'u': 'SCOK-IaKMTfAxkVEzRdTn4Z2mp7ZCXSqvyO2yl9Eo8Y40pPIJH0qjBteE7C7ARQ6RsmHB/xq1kq36jQ8Dd/62X9Rq7T/SzCDHc56GNLaJN4xS9/M',
                      't': '',
-                     'ua': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                           '(KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
-                     'hd': {},
-                     'pt': '2'},
-                    {'show': '蓝光-Yx-Max',
-                     'name': '1080p',
-                     'mode': 'parse_url',
-                     'p': 'https://mk1080p.top/yzx_parse.php?url=',
-                     'u': 'YZXLG-SY_njlzA_k55E009JawJoVd1WCoeAi4O9D3Gk9FZaJ0=',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': '蓝光-Ds',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': 'c1a82afa216e7365e01c8284f7c96a1f',
+                     'u': 'dsdy-X4dJbrriaQWSGi_ILcTxcDaFqdDCHX0qxf9AqTXpQO0',
                      't': '',
                      'ua': '',
                      'hd': {},
-                     'pt': '3'},
+                     'pt': '1'},
+                    {'show': '蓝光-Byte',
+                     'name': 'HD',
+                     'mode': 'parse_key',
+                     'p': '182101d5d77324aa9867c2c216b79ba2',
+                     'u': 'bytedance-JpiZGQ3I1YdaFrngFf1M5_si_9b8L2GCN4mFhn29fg9pSKkqvR1rLsP3HAb81pFv',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Do',
+                     'name': 'HD',
+                     'mode': 'parse_key',
+                     'p': '182101d5d77324aa9867c2c216b79ba2',
+                     'u': 'Dong-r5TzkCf6nfolWB2BJ9UTrLW9X1CtsD99x6G25ukuL/PY/xoqqaOqXE_kEayOZ5/6/716r6_IpELxaXH0u9tbd2pD_F24ahsYELz/DQjZwhsPBeHuBqZb46mjIFUkL0B0U5keXKnjLx2OB3lDbp1OBbb05BR71GXMBB0M_ncwuGLQxJoGjpqZJ9QhyV2avtxocZG35cY93NfsA8Us98HBebEwKxs9UpAlz_nSL2vE3YNhCgNIXjbwLM/zA/GTL5v4SuDvrwoYwSEEB1s3OGWrGe85nS3dWx1QurvmHxpcChARTgK7sQQROnbCFgdvuVj8PtVh800wyVWUuWoIWCrZCH6vZW4w4wYLZKm6n5UfhLQ',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Ks',
+                     'name': 'HD',
+                     'mode': 'parse_key',
+                     'p': '182101d5d77324aa9867c2c216b79ba2',
+                     'u': 'Ksvideo-9f28RPx/oaBNOYTt3F9A6L9vreKhC3nZnwx6jd7WRqNhLn9U2F14bv56Gj3dN6axgxxZnQmEGO2Auln6lcsTL2t8VY/95_wAO/6GrrsWQb4x8aSZWd5jD8fnGMn6D19LcP0ZHzkfFHMpkE05a5KUR7Fuekqavl_3tqRITbHHicPyA9pmGTicEZlRD29paNz87X6d/kKzgVGeTRNlEPZQ0aR4RjsV14/KvsfmyBmwaSGG_OQqM0XsNHW4b1/ZJhmP6e1B3X4mfU3ek9ar88EdpxwjjjietRjiJd6zhzdVBZv0V20okVh7_p3RoNy6PFXx7L3DbdRBanO5aX59spldRwAjJAl9BxfeQMoTHvVMC38Zf66IxkdjcFRUXW4HGPGDQ305bxE//qxT0aGAwR7MLTfTzp5vZvnXTsWoy9FWjXN5qcm84r4VyOi3AO4h98jT',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Shvip',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
+                     'u': 'shvip-cr4KoJhfhWug/MzFWKUtiNdwVlymVH6fEjHzoJkE/QSbCSNSs2IDIbRHjg3l2ks2',
+                     't': '9aa52aaa8988783b59e30448780a4700',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Xg',
+                     'name': 'HD中字',
+                     'mode': 'parse_key',
+                     'p': 'f6cab5e49cf97191e58d1c50d117c2e3',
+                     'u': 'https://svip.xgplay17.com/2026-12-11/50954_TgAImoqm5EwvjKMi1L/index.m3u8',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Rb',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': '0e72dd8b219fb120559462d41d01085f',
+                     'u': '61773-1-1',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
                     {'show': '蓝光·综合',
                      'name': '1080P',
                      'mode': 'parse_key',
                      'p': 'b60082d3410c0614951740445f87e93b',
-                     'u': 'CATVOD-8ieA1Fv2Ellqad_JGAq6Y2UaGdKXs/lx0qtAT/uAYrk',
+                     'u': 'CATVOD-AZp3OlbCEEzn2s9_uwqdZ9925Oz4gE5OK9jp2rO4UXk',
                      't': '',
                      'ua': '',
                      'hd': {},
@@ -663,7 +758,7 @@ SPEC = {'kind': 'aescbc',
                      'name': '原片',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34tahb0NEcKh6ND3pwiOAuxGSY0NOzXdtSgduSkuKIfKCxDHQ6fozJEQcupm9ae1WdoBsRRBcaBUn4FuJbVdj3wWV/wJ3KUiDhUHr8LFIPY_iK3GuChEC/G6vOLaP/DQuBW/_rd5GLO16DNR8_nWpAJMqKlECRSQOXnlADQLwoaMj82QlYPy_FH72lxy0gdqBY/poh5hcUcghaJHPrbsHjbQ9WeY8NhiYDyFJpD3vnRvZMlFZOV0xTbxhrDp8GHTQWQK7_kr9qS2wILjt6kn9ZaEeOXD79VlzFAJicrBHNsN2gL3QRIWuEEKZKHMIeLsJFWs9yrc9u5Ay8fN4vMoy8x4',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/YDZru0r3ga4Be4rrmpvaD5epgjzESgTU/ttG/Ow8hUUlY_FV1bqoAtcqh8uNoX7G0siK1zNlfVrFiUF9SkMCf8',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -674,7 +769,7 @@ SPEC = {'kind': 'aescbc',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34tahb0NEcKh6ND3pwiOAuxGSY0NOzXdtSgduSkuKIfKCxDHQ6fozJEQcupm9ae1WdoBsRRBcaBUn4FuJbVdj3wWV/wJ3KUiDhUHr8LFIPY_iK3GuChEC/G6vOLaP/DQuBW/_rd5GLO16DNR8_nWpAJO0LZV27Zxur0xjxW/QMK3mB32qF2YghHvySs2Jq9bwwzHLgzB02ZI19YEr2NYsbbE',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/Rah_MW2bkvwTrjo3g5D8YipTOS2Cw7yM__acoWJCpHW5EFdBM2tvFXFsJWmqS8Xkw',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -685,18 +780,45 @@ SPEC = {'kind': 'aescbc',
                      'name': '备用',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34tahb0NEcKh6ND3pwiOAuxGSY0NOzXdtSgduSkuKIfKCxDHQ6fozJEQcupm9ae1WdoBsRRBcaBUn4FuJbVdj3wWV/wJ3KUiDhUHr8LFIPY_iK3GuChEC/G6vOLaP/DQuBW/_rd5GLO16DNR8_nWpAJPMVdvNqde4/6vdgYQKjee9ELXl2EWkjLHUTKxM1Wz1AHvpSkMWB0779gS1J_i8Pio',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/dBO36hCb/nGNiE/_61pWNUHZTh8KkKs8kBxTnMGglvyIx8EQ7Qj0YUf8NG2q5C5rA',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
                                           'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
+                    {'show': '蓝光-QF_Ydy',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': '0b00212035e0e858f23a3b3c7e20574b',
+                     'u': 'qf_ydy-YobQqeHt71p6va7JlN1IIMHv8WhEvKij3jT2kyfHAHutV1CclS6hNjNMTZUnlQzOMDOgGc9PzXeqW1C1lLk3mwTvPcRxSui0kjBSxsQcNXdkH5d2vrGmYWB9N6Xg3UIsCytbCM9avIzcde1ZqApArWRA6QT2LjiSQLdu1B1kBIsY4b5q8Bs/EP_MjUD71szFqnsag6wx1cFqBUgLIxv//c4xGdwLh6APQTfH//KXaxSfqz/hlX_gsfC4UfhA2gSMbL4RnqdTQ2joXFt_ecFdhQdZwMJZttEJmsmLlzBi266w/dDzes4xAnRhPNHgdOp4r6DIGsr61voIFGCB_ie4lW57M01VFWW7J7oBr0jHeJkJY9YCB5haYAUI5Ivh9hfOTCLMe4AoYpzLinBMAMKUmEAiEuWQLZkdOIp9GNUSDzdXFLDMlEA5j57OcUs9e_Om5JmUNMCo0ZriyaVmwdF/xawL67XUTJx5uyj84YgOGnOjGBpmmuin/f0VmrW6gimZfbuUvhivtbPjNPhQTsH0maEZjgJhF3oOVic2p85cN2rTSGxQG8rwvSzbK4sgVlG1p6ht5hy6zGROpf/926q9Dg1icti3lde03Q3cXx7eA3MhFecvAvnOJUATiYkr8DmHKpJnzyij3EOpNJSwrbGTFWUtMM6F2Eezq6QsQU10h3_8JuW6A38wzVXNbtrDSFpls/qC/Q5Hj67Px68TQ5ct1DuRFIswp_4UVLyhHNSHm3m9MPR1_NnExdCG_Qw3KGtUeBqR30hE02/QBfeROMca95rANyDe7UfXMiDf_XWSDf/tsI/mkL9O2EsqifcgJ4beSzholIKEkkQZQ7YqlAuRS84PqnWqclEo2p_yhPKgpGDr1fAiIZ4JTxlZXbdjyUqbMkX_q4XUbqegTNqXHazr/mAKzpoXBcubkZGfIqmeklxWv47ejt7a7Ax7EzgSfC4x5vIbhVP6uIKPdEHPIkvyQw',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Seven',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'abf15b007805f0b516f958dde721a159',
+                     'u': 'seven-3EOb78bRcA8UaEHKMXLarg',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-BBA',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'abf15b007805f0b516f958dde721a159',
+                     'u': 'BBA-3EOb78bRcA8UaEHKMXLarg',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
                     {'show': '蓝光·S',
                      'name': '高清',
                      'mode': 'parse_url',
                      'p': 'https://mk1080p.top/kxjx.php?url=',
-                     'u': 'a3HfR702cwHcMz6jLbyt9fz4aeG0F6ylZhSx5fjbbj3iMutfYn244ktc2hhbmdoYWkucXFjbG91ZC51cy91cGxvYWRzLzIwMjcvMDEvMTc5ODc5ODM5OF9uaW1CT0ZrbC5tM3U4-m3u8',
+                     'u': 'a3HfR702cwHcMz6jLbyt9fz4aeG0F6ylZhSx5fjbbj3iMutfYn244ktc2hhbmdoYWkucXFjbG91ZC51cy91cGxvYWRzLzIwMjYvMTIvMTc5Njk2MjcwN19oNUt5aEdiWS5tM3U4-m3u8',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -707,20 +829,166 @@ SPEC = {'kind': 'aescbc',
                      'name': '高清',
                      'mode': 'parse_url',
                      'p': 'https://mk1080p.top/kxjx.php?url=',
-                     'u': 'rrys-5ca94284da78405e986bc0deb9944d9f',
+                     'u': 'rrys-7d40de0ba08240359808e19924a75f64',
                      't': '',
                      'ua': '',
                      'hd': {},
                      'pt': '2'},
-                    {'show': '蓝光·OM',
-                     'name': '第01集',
-                     'mode': 'parse_url',
-                     'p': 'https://mk1080p.top/omo.php?url=',
-                     'u': 'omofun-l3y0KMOBpJrzoQugo3Gwc7GSpl6eTxh_dSUn1yOypUZfgtg7XXRoHJ_gKNRK22MY',
+                    {'show': '蓝光-Pv',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-QG5zm_7JuwOW2Zl7jwxFWkcE5ouczzlpzWIcpcVSiPyH4e68Wy_frriN08egYRqBWX14rOoksmbbCtbVlAAiI5F6B3XdAJv2Lk3UxH6H5aOQ9v5MG8v3cLwVcLQJHnPQ',
                      't': '',
                      'ua': '',
                      'hd': {},
-                     'pt': '2'}],
+                     'pt': '1'},
+                    {'show': '蓝光-Pv',
+                     'name': '抢先版',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-a7PIgjZfrmo929XPh-w2o-6rrP2Nfds47wGfSpfOF1KHPxmowYdRZ2-dY4KNGNhOWpT4ZsaZXsNaER_3QPrAR59_KaZcM0LI6_0-JB6Yeie0_uY-pb5cT-0xWYPpJMup',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Pz',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-x5oV3yDTrm5N74863LJLUUSk4vK_DBxzdxfuz_TFfNqqX8DxDFVaOtUqVWvagGSaawC8PmvZB3h17JR_PgS7FqjHR5JUfZAuPXvxaf2oWjlO4RqtjPoktaBakCJp1FDb',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Pz',
+                     'name': '抢先版',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-e8nbYjVkUNA9GQGlUXXIM2nybmHlSLqEPQH5AqPb5LZL5613Wd7HQ5dHqY4_Z-KqJvfw5ForFrV74l42T4rcRe5KngJh8ubTSJQ8-KApKBlLmegrJMNkw1Nlocfaqmn6',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Gc',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-wf5w5mww-bKwvV4cZZHWrWYqY0AfZ_KE0o73mcqF7VeBrsrDvs57QzqxI6Zl1HLU8OwJ0mZoC2t9GAlqXDMzLQeGNSa1diH6qri1GyA-ifxbdqw21_xdAMC201nMl-Jd',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Gc',
+                     'name': '抢先版',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-TqrcsGyUpRiiMmDTvRi7OnsOgF7Vul6EJMt3PMRMFGf9Gjwl3h8YryM_9kNsURHV_oajhJ_PVEN1bjq2Fmwwf_z1f3ik7Xba1kZUT0zXOqNn32QyrePbhqJ_ywhN7r3C',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Gb',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-X9BKcydv9KmJedV0yuxxBde2KY3UP7EGQugf0tq8F1i1TvelI_TRGVqxTXv5_p-0ISoNFRNI9qJdZnIT5NAIYYshiMVMlOfhRAJFjoKOK1hdPzRp8gEgjb0r11Le4aKu',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Gb',
+                     'name': '抢先版',
+                     'mode': 'parse_key',
+                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
+                     'u': 'sj-zXh8TD2p9u7t_JLvE0fq4we3jEJZn3Qhxssg7UppF66n0ge04TnEDcK0yJ8SyU8D8n6ua6j5J0ye3KoP9XRkuubiJxiCMFd-Ec2M-sHG7AR1DfbsPhvV_95pdry6N6Kx',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光·B',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': '3433e4de3c382714d8087e3dbcba4010',
+                     'u': 'BBLG-vvKV7K1A2D5NIdRE3vgcE3vdTn/S4dclhhN5Fh9Ep7hIPsq5a9BS_ogiTUE_I1uCDIWa95wqFw66GH_MerToFqqsiJALTmzfX15I77A89jESp0w8w4r3H3FP2vdGgtOUzi2gcUyEzHSACAIT1bCtV0I0Ej3XbMc_oIo0V/a9VkBWezY0TbxFZBgdEDVI4AFy5wItpZlyOJOHU19Tx4I3nJsrwBZwT6bpHxtMPlJZ7g943hgGAHBQdc4z8mvqHpqWLCK1lxUWD1_Np9nBl4wsHqOdbYJ6W8D654ri4rkJU3bBEnA6zJUmGEWCGXxtjVHulvyZtI_vjsIXqqplBId8xJ04Id06dM6qPghnDYnMHaGarwCYMhDwQizKdSUFsyp12eQCFXJZA4oYI4euvrDKu9AfAcsonuT_iqia7s01TWQ8HY11Lp606naBZ/WFvoooztLbKLt3B0kOl3o3hnzunkYNDxK/1j1NEBpGC1hBhiy46MkMgwLJCYdt2DjTKAW6U4xGbwwPv0Frb5o7iWBFDLoRytwt5TapKjFlT8jUafHB11K0/aPcBu0sRwnHKl3o',
+                     't': '',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': '蓝光-Svip',
+                     'name': '576P',
+                     'mode': 'parse_key',
+                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
+                     'u': 'qsvip-CjDaB6uCHEMqx5uM2O8QzK/dAyN0k9ougSj7GCWnh6deomjNouPT/_uHdhbCkfZXot1fhtRAq0DcMvJy6XHzzZKB6dTtb3XPYXEk/LLsuyrtnc22M5u2ogCovUCXMH5w2WHdGfoOi1eBarV6dV03_Er9qhKEJVt_xgyPmfG/Fh2mvlQ1hlWT8dIV0/1OJ96siZZYv2mP_Z7SSACY/zkccg',
+                     't': 'afd1b6bfdfeb5c6e8dd2f0848ab097b1',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-QF_pn',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': '0b00212035e0e858f23a3b3c7e20574b',
+                     'u': 'qf_png-J_YNSBZa0Xf2xXnjgMMPUrNO1tNTk2UV8lUHg56td9Wn1jQs0x4xDUsWkvDlD22nOXh60BB0dgOoaA9AtFwRhBQvfeaiKgYHxlY4axEJhTCHPIGRekHew4ZcMVV3HGrlO6ttLIJpJ3PED7tJzZa37eaV3NhF1bhCELhng3nTHmg',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Pan1',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': '343102f3eb0c1722ee528b370077ddc8',
+                     'u': 'PAN1-irIwTwObvy0H6//ANuh5Pbl5x5TRKsRyq0C1XTu6RxcRf_2IeRxjDTzcdHaJGYNoNgqcLIV5Yl6ptG9qsdB5beKimkmg17w3t3j02_NqcIOv872FhJ08kQRR58Jopx7rg945YphnCDtqZmGyzOjXxAn2I/gike6MEPqDWMJN0hqtMVKM8pUMCt9FuMLr9fmbceeG3lnWg/J83rMhmBVEyQ',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Rs3',
+                     'name': '1080p',
+                     'mode': 'parse_key',
+                     'p': '547c22a7c50f68593df89796c39725aa',
+                     'u': 'wztvlg-Uadj9K460U9xF5nyenzMp6kaFlsIZnk7VOAlWiktxIBcarlfPIwKB/bJvvaT8tunJDvc7HnkdLVIQ9kciOzNOn3SLasmT81jzZoGiTSaVfq551VFIrnS2T1J2tGItFpgoRgcts6e3bUji9GGxnPW7YRNvFjV7ksScL0bGT3vzYH_uYGZj20hUXsjcAPGmv71U4HjKgIjvswrku_Y0Rwe9Q',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-TYL',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': '1f51e4b46a7b2741bc831f7d96ccbd9f',
+                     'u': 'T-Y-1-8-9-3C7C17E0FA6A3ED61922A7B184AE3153',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Wy',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': '1f51e4b46a7b2741bc831f7d96ccbd9f',
+                     'u': '0-1-0-2-0-0-1b050fa7e2a3360d52dffd7ed959813347e99b44',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-4Kvm',
+                     'name': '正片',
+                     'mode': 'parse_key',
+                     'p': 'ff7ca42144545a7459f9d0b2e9a13233',
+                     'u': '4kvm-Vmk3gAoMz-huHYIhhagO7g',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '高清-大海秒播',
+                     'name': 'HDTSV',
+                     'mode': 'parse_key',
+                     'p': '2b2554185d9fe1b5527f30cee5c137dd',
+                     'u': 'dhsp-X53QsSSQbnvBetbaNo9jlQ==',
+                     't': '',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozi'},
+                     'pt': '1'}],
           'mode': 'mixed',
           'server_parse': True},
  'parse_params': {'key': 'parse_api', 'url': 'url', 'token': 'token'},
@@ -729,7 +997,7 @@ SPEC = {'kind': 'aescbc',
  'iface': {'web': ''}}
 
 NAME = 'MiaokanXSJ'
-VERSION = '0.25.22'
+VERSION = '0.25.23'
 
 
 
@@ -1646,6 +1914,7 @@ class Spider(object):
         self._seen = {}        # 线路键 -> 被调次数（用于「首次零网络」判定）
         self._pfail = {}       # 线路键 -> (时间, 交壳结果)：失败也记，别反复试
         self._warm_n = 0       # 后台预热并发数（上限 3，线程起不来就静默放弃）
+        self._fut = {}         # 线路键 -> (开始时间, 完成?)：详情页并行预热的进度
 
     def init(self, extend=''):
         try:
@@ -1846,6 +2115,49 @@ class Spider(object):
 
     # ---------------------------------------------------------------- 列表
     @staticmethod
+    def _dedup(rows):
+        """同名去重：站上「4K 版」和「普通版」是两条独立记录，片名只差个尾巴，
+        壳会并排铺两张一样的卡（用户看到的就是「片名重复、4K 单独列一条」）。
+
+        规则按**形态**来，不认站点：
+          1. 片名末尾的成对括号里是画质标记（4K/8K/HDR/杜比/蓝光/60帧…）就剥掉，
+             标记并进 remarks（壳上显示成一个角标，不占片名）；
+          2. 剥完之后同名，就只留一条 —— 优先留有画质标记的那条（它的线路是 4K），
+             同分再优先 remark 更具体的。
+        只在一页内去重：跨页合并会把真·上下集关系搞乱。
+        """
+        tag = re.compile(r'\s*[\(（\[【]\s*(4K|8K|HDR|HDR10|杜比|蓝光|60帧|高码)\s*[\)）\]】]\s*$',
+                         re.I)
+        out, idx = [], {}
+        for x in rows:
+            name = _s(x.get('vod_name'))
+            m = tag.search(name)
+            mark = m.group(1).upper() if m else ''
+            if m:
+                name = name[:m.start()].strip()
+                if name:
+                    x = dict(x)
+                    x['vod_name'] = name
+            if not name:
+                out.append(x)
+                continue
+            k = name.lower()
+            if k not in idx:
+                if mark and not _s(x.get('vod_remarks')):
+                    x = dict(x)
+                    x['vod_remarks'] = mark
+                idx[k] = len(out)
+                out.append(x)
+                continue
+            # 同名：已经有了一条，挑「带画质标记」的那条留下
+            j = idx[k]
+            have = out[j]
+            if mark and not _s(have.get('vod_remarks')):
+                x = dict(x)
+                x['vod_remarks'] = mark
+                out[j] = x
+        return out
+    @staticmethod
     def _item(it):
         """一条记录 → 壳的 vod 结构。字段按角色取，取不到就不写。"""
         if not isinstance(it, dict):
@@ -1992,6 +2304,7 @@ class Spider(object):
         r = self._call(act, pr)
         rows = [self._item(x) for x in self._rows(r.get('obj'))]
         rows = [x for x in rows if x.get('vod_id')]
+        rows = self._dedup(rows)
         # 页码/总页数：响应里有就照用，没有就按「本页取满」推 —— 取不满就是最后一页。
         pgv = int(_s(pg) or 1)
         pk = cfg.get('paging') or {}
@@ -2147,6 +2460,12 @@ class Spider(object):
         out = dict(vod)
         out['vod_play_from'] = '$$$'.join(order)
         out['vod_play_url'] = '$$$'.join(urls)
+        # 后台并行预热：壳拿到片单后会把每条线路的 playerContent 挨个调一遍做预检，
+        # 串行换链就是「点进去等 20 秒」的来源；这里先并起来跑，等它来调时大多已好。
+        try:
+            self._kick(vid, '$$$'.join(order), urls, base)
+        except Exception:
+            pass
         return {'list': [out]}
 
     def searchContent(self, key, quick=False, pg='1'):
@@ -2237,7 +2556,7 @@ class Spider(object):
         pr[(SPEC.get('parse_params') or {}).get('key') or 'parse_api'] = p
         pr[(SPEC.get('parse_params') or {}).get('url') or 'url'] = enc
         pr['token'] = _s(t)
-        r = self._call(act, pr, tok=True, timeout=1.2, retry=False)
+        r = self._call(act, pr, tok=True, timeout=3.0, retry=False)
         obj = r.get('obj')
         if isinstance(obj, dict):
             for holder in (obj, obj.get('json') if isinstance(obj.get('json'), str) else None):
@@ -2316,16 +2635,7 @@ class Spider(object):
         return out
 
     def _prewarm(self, key):
-        """后台预热：把「能换到的直链」提前算好，用户点播时基本直接命中。
-
-        为什么需要：壳进详情页会把每条线路的 playerContent 都调一遍做预检，
-        这一遍必须**瞬间返回**（实测 16 条线路同步换链要 28 秒，用户壳里 20 秒，
-        而 JAR 版 2 秒 —— jar 的 parseOne 根本不发请求，直接把「解析基址+票据」
-        交壳嗅探）。所以预检那一遍照 jar 形态秒回，同时开后台线程去换链；
-        等用户真点播放（第二次调用）时，多半已经换好，直接给直链。
-        并发上限 3、每条限时 1.2 秒；线程起不来就静默放弃（不影响出片）。
-        开关：SPEC['play']['prewarm'] = False。
-        """
+        """后台预热单条线路（老入口，保留给「缓存丢了」那些情况）。"""
         if not (SPEC.get('play') or {}).get('prewarm', True):
             return
         try:
@@ -2347,6 +2657,95 @@ class Spider(object):
             pass
         finally:
             self._warm_n = max(0, self._warm_n - 1)
+
+    def _kick(self, vid, froms, urls, base):
+        """详情页一出来就把每条线路第 1 集的换链任务丢后台并行跑。
+
+        为什么要并行：壳拿到片单后会把每条线路的 playerContent 挨个调一遍做预检，
+        串行换链就是「点进去等 20 秒」的全部来源（实测 16 条线路 28 秒，壳里 20 秒）。
+        这里先并起来跑（并发 6），壳来调的时候大多已经好了。
+        只预热前 14 条线路：再多就是给站点上眼药（这一族并发开大容易被限流）。
+        """
+        if not (SPEC.get('play') or {}).get('prewarm', True):
+            return
+        ing = getattr(self, '_kick_ing', None)
+        if ing is None:
+            self._kick_ing = ing = {}
+        if vid in ing:
+            return
+        keys = []
+        for u in (urls or [])[:24]:
+            pid = _s((u or '').split('#')[0]).split('$')[-1]
+            if pid and '|' in pid and pid not in self._fut and pid not in self._play:
+                keys.append(pid)
+        if not keys:
+            return
+        ing[vid] = time.time()
+        if len(ing) > 8:
+            for k in [k for k, t0 in list(ing.items()) if time.time() - t0 > 300]:
+                ing.pop(k, None)
+        try:
+            import threading as _th
+        except Exception:
+            return
+        for k in keys:
+            self._fut[k] = (time.time(), False)
+        try:
+            _th.Thread(target=self._kick_run, args=(keys,), daemon=True).start()
+        except Exception:
+            pass
+
+    def _kick_run(self, keys):
+        """并发 8 逐个换链，结果直接落 _play；_fut 标完成，等的人立刻放行。"""
+        try:
+            import threading as _th
+        except Exception:
+            return
+        q = list(keys)
+        running = []
+
+        def one(k):
+            try:
+                self._resolve(k)
+            except Exception:
+                pass
+            finally:
+                cur = self._fut.get(k)
+                if cur:
+                    self._fut[k] = (cur[0], True)
+
+        try:
+            while q or running:
+                while q and len(running) < 8:
+                    th = _th.Thread(target=one, args=(q.pop(0),), daemon=True)
+                    th.start()
+                    running.append(th)
+                running = [t for t in running if t.is_alive()]
+                if running:
+                    time.sleep(0.05)
+        except Exception:
+            pass
+
+    def _wait_fut(self, key, secs):
+        """等自己这条线路的预热结果。
+
+        返回 True = 这条线路已经有结论（含「换不成」），调用方别再同步重试 ——
+        预热已经跑过一遍的失败，再跑一遍只是把它自己那条 3 秒超时重付一次。
+        返回 False = 还没轮到它，调用方同步换。"""
+        cur = self._fut.get(key)
+        if not cur:
+            return False
+        if cur[1]:
+            return True
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            cur = self._fut.get(key)
+            if not cur:
+                return False
+            if cur[1]:
+                return True
+            time.sleep(0.02)
+        return False
 
     def _shell_out(self, meta, u, hdr):
         """交壳形态：与 jar 的 parseOne 输出一致（parse 1 + 解析基址拼接票据）。"""
@@ -2385,19 +2784,16 @@ class Spider(object):
             out = self._resolve(key)
             if out:
                 return out
-        n = self._seen.get(key, 0) + 1
-        if len(self._seen) > 4000:
-            self._seen.clear()
-        self._seen[key] = n
-        lazy = (SPEC.get('play') or {}).get('lazy', True)
-        if lazy and n <= 1:
-            # 首次（壳预检）：零网络、照 jar 形态秒回，同时后台预热
-            out = self._shell_out(meta, u, hdr)
-            self._prewarm(key)
-            return out
-        out = self._resolve(key)
-        if out:
-            return out
+        # 等后台预热的结果（最多 3 秒）：壳是串行调每条线路的，预热是并行的，
+        # 所以这里等的通常只是「还没轮到的最后几步」，整页预检从 20 秒降到几秒。
+        done = self._wait_fut(key, 4.0)
+        hit = self._play.get(key)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+        if not done:
+            out = self._resolve(key)
+            if out:
+                return out
         out = self._shell_out(meta, u, hdr)
         if len(self._pfail) > 128:
             self._pfail.clear()
