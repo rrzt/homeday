@@ -1,934 +1,935 @@
 # -*- coding: utf-8 -*-
-"""MiNOXSJ（csp_MiNOXSJ）—— 由 jarscan 自动生成
+"""MiNOXSJ  ——  tvtool 解析 JAR 还原器生成（0.25.9）
 
-    来源      666.jar#classes.dex
-    族        aes-signed
-    置信度    paths 100% / fields 90% / crypto 95% / classes 100% / filters 0% / map 80%
-    待核      没找到 RSA 公钥：如果源要发加密包，得手工补；没找到 RSA 私钥：回包若是加密的，解不开；没读到筛选 JSON，筛选项为空；playerContent 有 2 个请求，字段归属按路径归段，需人核一次
+来源：666.jar  Lcom/github/catvod/spider/MiNOXSJ;
+站点类型：会话派生 + 头签名 + GCM 报文（ecdhgcm）
+host：http://43.248.128.122:578
 
-怎么改：
-    协议全部在下面的 SPEC 里，路径 / 字段 / 常量都直接改字符串；
-    Spider 是通用解释器，不要动。改完先跑 python -c "import 本文件" 看有没有语法错。
-生成时间 2027-01-01 13:26
+本文件由 tvtool 按「形态识别 + 实探」生成，未标注 TODO 说明探测项都过了。
+
+
+
+这条协议与「私有签名协议源（A3G）」不同，读代码前先记住三件事：
+
+1. **没有写死的 AES key**。每次启动先握手换会话，用 ECDH(secp256r1) 算出共享
+   密文，再 HKDF 派生出两把 32 字节钥匙：一把签请求头、一把解响应报文。
+   所以握手失败 = 后面全废，自检先看第 1 条。
+
+2. **服务端返回的 sign_key 不要用**。那是它给自己留的降级字段，客户端根本
+   不读；用它算签名会稳定拿到「请更新到最新版本后重试」这类统一话术，
+   看着像版本问题，其实是签名 key 错了。
+
+3. **报文是 GCM，不是 CBC**。payload 解 url-safe base64 后，前 12 字节是
+   iv、末 16 字节是 tag，中间的才是密文，改了 tag 就解不出来。
+
+自检顺序（出问题按这个查，每次都从第 1 条重新看）：
+1. 分类能不能出来 —— 出来说明握手成功、会话头被接受
+2. 列表能不能出来 —— 出来说明签名原文的元素顺序与连接符都对
+3. 详情有没有剧集 —— 说明详情的线路键名与字段号对
+4. 播放能不能出直链 —— 说明 ticket 换链那一步对
 """
 
-# ====================================================================
-# 运行时（AES / RSA / hex / http / jsonpath，纯标准库）
-# ====================================================================
-# -*- coding: utf-8 -*-
 import base64
-import hashlib
 import json
-import random
-import re
 import time
-# ── 顶层依赖刻意压到最小 ────────────────────────────────────────────────
-# 影视仓/TVBox 的 Python 运行时是精简过的，不一定提供 urllib.request / urllib.parse /
-# urllib.error / ssl / hmac / uuid。这些东西只要在顶层 import，产物就会在「加载期」
-# 直接 ModuleNotFoundError，连 class Spider 都建不起来 —— 界面表现就是栏目一片空白、
-# 一个分类都不显示，而且看不到任何错误（因为还没进到 homeContent）。
-# 所以：只在真正用到它们的函数内部惰性导入。见 crypto 段 / http() / head_ok()。
 
-UA = 'okhttp/3.12.0'
-_ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+NAME = 'MiNOXSJ'
+VERSION = '0.25.9'
+
+SPEC = {'kind': 'ecdhgcm',
+ 'style': 'ecdhgcm',
+ 'name': 'MiNOXSJ',
+ 'jar': '666.jar',
+ 'klass': 'Lcom/github/catvod/spider/MiNOXSJ;',
+ 'host': 'http://43.248.128.122:578',
+ 'app_version': '1.0.13',
+ 'ua': 'okhttp/4.12.0',
+ 'device': {'platform': 'android',
+            'brand': 'Xiaomi',
+            'manufacturer': 'Xiaomi',
+            'model': 'MI 8',
+            'sig_src': 'java',
+            'so_version': 13,
+            'version_code': 13,
+            'dev_len': 32},
+ 'paths': {'init': '/api/v1/security/init',
+           'list': '/api/v1/category/videos',
+           'detail': '/api/v1/video/detail',
+           'search': '/api/v1/search',
+           'ticket': '/api/v1/vod/ticket'},
+ 'hkdf': {'alg': 'sha256',
+          'sign': 'bwv/apisec/ecdh-signkey/v1',
+          'body': 'bwv/apisec/ecdh-bodykey/v1'},
+ 'sig': {'alg': 'sha256',
+         'joiner': '\n',
+         'order': ['method', 'path', 'query', 'body_sha', 'ts', 'nonce', 'dev', 'sid', 'ver'],
+         'nonce_len': 32,
+         'heads_map': {'sid': 'X-Session-Id',
+                       'dev': 'X-Device-Id',
+                       'version_code': 'X-Version-Code',
+                       'app_version': 'X-App-Version',
+                       'ts': 'X-Timestamp',
+                       'nonce': 'X-Nonce',
+                       'sign': 'X-Sign',
+                       'body_sha': 'X-Body-Sha256'},
+         'heads': {'X-Device-Risk': '5',
+                   'app-os': 'android',
+                   'app-api-verify-sign': '9D3F7BAD0E160DD63437A1D3267AE87C426700E376D505809E1055BBA42C15E9'},
+         'retry': 2},
+ 'gcm': {'iv': 12, 'tag': 16},
+ 'query': {'list': 'page={pg}&page_size=20&type_id={tid}',
+           'detail': 'id={id}',
+           'search': 'page={pg}&wd={wd}'},
+ 'query_variants': {'list': ['page={pg}&page_size=20&type_id={tid}', 'type_id={tid}'],
+                    'detail': ['id={id}'],
+                    'search': ['page={pg}&wd={wd}']},
+ 'resp': {'list_key': 'videos',
+          'search_key': 'hits',
+          'total': 'pagination.total_pages',
+          'count': 'pagination.total',
+          'page_size': 20},
+ 'detail': {'info': 'vod_info',
+            'lines': 'vod_url_with_player',
+            'name_key': 'name',
+            'url_key': 'url',
+            'from_join': '$$$',
+            'url_join': '$$$'},
+ 'fields': {'vod_name': ['vod_name', 'name'],
+            'vod_pic': ['vod_pic'],
+            'vod_remarks': ['vod_remarks'],
+            'vod_year': ['vod_year'],
+            'vod_area': ['vod_area'],
+            'vod_actor': ['vod_actor'],
+            'vod_director': ['vod_director'],
+            'vod_content': ['vod_content']},
+ 'list': {'id': ['id', 'vod_id'],
+          'name': ['title', 'vod_name'],
+          'pic': ['vod_pic'],
+          'remark': ['vod_remarks'],
+          'year': ['vod_year']},
+ 'play': {'token_key': 'token', 'api_strip': ['\x02']},
+ 'channels': {'items': [[1, '电影'],
+                        [2, '连续剧'],
+                        [3, '综艺'],
+                        [4, '动漫'],
+                        [20, '短剧'],
+                        [21, '少儿'],
+                        [22, '漫剧'],
+                        [23, '纪录片']]},
+ 'filters': {'keys': [['sort',
+                       '排序',
+                       [('全部', ''), ('最新', 'latest'), ('最热', 'hot'), ('评分', 'score')]],
+                      ['area',
+                       '地区',
+                       [('全部', ''),
+                        ('大陆', '大陆'),
+                        ('香港', '香港'),
+                        ('台湾', '台湾'),
+                        ('美国', '美国'),
+                        ('韩国', '韩国'),
+                        ('日本', '日本'),
+                        ('泰国', '泰国'),
+                        ('英国', '英国'),
+                        ('其它', '其它')]],
+                      ['year',
+                       '年份',
+                       [('全部', ''),
+                        ('2026', '2026'),
+                        ('2025', '2025'),
+                        ('2024', '2024'),
+                        ('2023', '2023'),
+                        ('2022', '2022'),
+                        ('2021', '2021'),
+                        ('2020', '2020'),
+                        ('2019', '2019'),
+                        ('2018', '2018'),
+                        ('2017', '2017'),
+                        ('2016', '2016'),
+                        ('2015', '2015')]],
+                      ['lang',
+                       '语言',
+                       [('全部', ''),
+                        ('国语', '国语'),
+                        ('粤语', '粤语'),
+                        ('英语', '英语'),
+                        ('日语', '日语'),
+                        ('韩语', '韩语'),
+                        ('其它', '其它')]],
+                      ['class',
+                       '类型',
+                       [('全部', ''),
+                        ('动作', '动作'),
+                        ('喜剧', '喜剧'),
+                        ('爱情', '爱情'),
+                        ('科幻', '科幻'),
+                        ('恐怖', '恐怖'),
+                        ('剧情', '剧情'),
+                        ('悬疑', '悬疑'),
+                        ('犯罪', '犯罪'),
+                        ('战争', '战争'),
+                        ('动画', '动画'),
+                        ('冒险', '冒险'),
+                        ('武侠', '武侠'),
+                        ('家庭', '家庭')]]]},
+ '_rk_missing': []}
+
+"""rev/gcm_kernel —— 纯标准库的 AES-GCM / secp256r1 / HKDF / HMAC
+
+为什么不用第三方库：壳（TVBox/影视仓）的 Python 环境只带标准库，pycryptodome
+一律没有。产物要能装壳运行，这套实现必须自带。
+
+方向：只做**解密**。实测这类源的请求体是明文 JSON（加密的是响应体 enc=1），
+所以内核只需要 GCM 解密 + 曲线点乘 + HKDF 派生，不做加密那一侧，省掉一半体积。
+
+三块内容都不认站点，只认算法参数（曲线名、iv 长度、HKDF info 标签由 SPEC 传）。
+"""
+
+# 顶层刻意不 import 任何模块：本文件会被整段内联进产物，而壳的 Python 运行时是精简的，
+# hashlib/hmac/os/struct 只要有任一个缺失，产物就在加载期 ModuleNotFoundError，
+# 连 class Spider 都建不起来 —— 界面表现就是栏目一片空白。全部下沉到用到的函数里。
+
+# ---------------------------------------------------------------- AES（加密块）
+_SBOX = (
+    0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
+    0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
+    0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
+    0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75,
+    0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84,
+    0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF,
+    0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8,
+    0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2,
+    0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73,
+    0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB,
+    0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79,
+    0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08,
+    0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A,
+    0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E,
+    0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF,
+    0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16,
+)
+_RCON = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36)
 
 
-# ------------------------------------------------------------------ 编码
-
-def b64e(data):
-    # Android 的 Base64.DEFAULT 带换行，NO_WRAP 不带；这里默认不带换行
-    return base64.b64encode(_tob(data)).decode()
-
-
-def b64e_nowrap(data):
-    return b64e(data)
-
-
-def b64d(s):
-    s = str(s or '').strip().replace('\n', '').replace('\r', '')
-    pad = '=' * (-len(s) % 4)
-    return base64.b64decode(s + pad)
-
-
-def _tob(x):
-    if isinstance(x, bytes):
-        return x
-    if isinstance(x, bytearray):
-        return bytes(x)
-    return str(x).encode('utf-8')
-
-
-def hex_up(data):
-    # Gz360 的 b([B)：字母表就是 0123456789ABCDEF，等价于大写十六进制
-    return _tob(data).hex().upper()
-
-
-def hex_lo(data):
-    return _tob(data).hex()
-
-
-def md5_hex(s):
-    return hashlib.md5(_tob(s)).hexdigest()
-
-
-def sha1_hex(s):
-    return hashlib.sha1(_tob(s)).hexdigest()
-
-
-def sha1_hex_up(s):
-    return hashlib.sha1(_tob(s)).hexdigest().upper()
-
-
-def hmac_sha1_b64(key, msg):
-    import hmac   # 惰性导入：壳里不保证有 hmac，放顶层会让源加载崩
-    return base64.b64encode(
-        hmac.new(_tob(key), _tob(msg), hashlib.sha1).digest()).decode()
-
-
-def hmac_sha1_hex(key, msg):
-    import hmac   # 惰性导入：同上
-    return hmac.new(_tob(key), _tob(msg), hashlib.sha1).hexdigest()
-
-
-def randstr(n, alphabet=_ALNUM):
-    return ''.join(random.choice(alphabet) for _ in range(n or 16))
-
-
-def int32(n):
-    # Java 的 DataOutputStream 风格：4 字节大端
-    n = int(n) & 0xffffffff
-    return bytes([(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255])
-
-
-def jhash(s):
-    # Java String.hashCode()，签名里常拿它的 int 值当盐
-    h = 0
-    for ch in str(s or ''):
-        h = (31 * h + ord(ch)) & 0xffffffff
-    if h >= 0x80000000:
-        h -= 0x100000000
-    return h
-
-
-# ------------------------------------------------------------------ AES
-
-_SBOX = bytes.fromhex(
-    '637c777bf26b6fc53001672bfed7ab76'
-    'ca82c97dfa5947f0add4a2af9ca472c0'
-    'b7fd9326363ff7cc34a5e5f171d83115'
-    '04c723c31896059a071280e2eb27b275'
-    '09832c1a1b6e5aa0523bd6b329e32f84'
-    '53d100ed20fcb15b6acbbe394a4c58cf'
-    'd0efaafb434d338545f9027f503c9fa8'
-    '51a3408f929d38f5bcb6da2110fff3d2'
-    'cd0c13ec5f974417c4a77e3d645d1973'
-    '60814fdc222a908846eeb814de5e0bdb'
-    'e0323a0a4906245cc2d3ac629195e479'
-    'e7c8376d8dd54ea96c56f4ea657aae08'
-    'ba78252e1ca6b4c6e8dd741f4bbd8b8a'
-    '703eb5664803f60e613557b986c11d9e'
-    'e1f8981169d98e949b1e87e9ce5528df'
-    '8ca1890dbfe6426841992d0fb054bb16')
-_INV = [0] * 256
-for _i, _v in enumerate(_SBOX):
-    _INV[_v] = _i
-_INV = bytes(_INV)
-
-
-def _xtime(a):
+def _xt(a):
     a <<= 1
-    if a & 0x100:
-        a = (a ^ 0x1b) & 0xff
-    return a
-
-
-def _mul(a, b):
-    r = 0
-    while b:
-        if b & 1:
-            r ^= a
-        a = _xtime(a)
-        b >>= 1
-    return r
+    return (a ^ 0x1B) & 0xFF if a & 0x100 else a
 
 
 def _expand(key):
+    """密钥扩展：返回 (轮密钥列表, 轮数)。支持 128/192/256。"""
     nk = len(key) // 4
-    if nk not in (4, 6, 8):
-        raise ValueError('AES key 必须是 16/24/32 字节，实际 %d' % len(key))
     nr = nk + 6
     w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
-    rcon = 1
     for i in range(nk, 4 * (nr + 1)):
         t = list(w[i - 1])
         if i % nk == 0:
             t = t[1:] + t[:1]
-            t = [_SBOX[x] for x in t]
-            t[0] ^= rcon
-            rcon = _xtime(rcon)
+            t = [_SBOX[b] for b in t]
+            t[0] ^= _RCON[i // nk - 1]
         elif nk > 6 and i % nk == 4:
-            t = [_SBOX[x] for x in t]
+            t = [_SBOX[b] for b in t]
         w.append([w[i - nk][j] ^ t[j] for j in range(4)])
     return w, nr
 
 
-def _ark(s, w, r):
-    for c in range(4):
-        for j in range(4):
-            s[4 * c + j] ^= w[r * 4 + c][j]
-
-
-def _shift(s):
-    t = list(s)
-    for r in range(1, 4):
-        for c in range(4):
-            s[4 * c + r] = t[4 * ((c + r) % 4) + r]
-
-
-def _shift_inv(s):
-    t = list(s)
-    for r in range(1, 4):
-        for c in range(4):
-            s[4 * ((c + r) % 4) + r] = t[4 * c + r]
-
-
-def _mix(s):
-    for c in range(4):
-        a = s[4 * c:4 * c + 4]
-        s[4 * c + 0] = _mul(a[0], 2) ^ _mul(a[1], 3) ^ a[2] ^ a[3]
-        s[4 * c + 1] = a[0] ^ _mul(a[1], 2) ^ _mul(a[2], 3) ^ a[3]
-        s[4 * c + 2] = a[0] ^ a[1] ^ _mul(a[2], 2) ^ _mul(a[3], 3)
-        s[4 * c + 3] = _mul(a[0], 3) ^ a[1] ^ a[2] ^ _mul(a[3], 2)
-
-
-def _mix_inv(s):
-    for c in range(4):
-        a = s[4 * c:4 * c + 4]
-        s[4 * c + 0] = _mul(a[0], 14) ^ _mul(a[1], 11) ^ _mul(a[2], 13) ^ _mul(a[3], 9)
-        s[4 * c + 1] = _mul(a[0], 9) ^ _mul(a[1], 14) ^ _mul(a[2], 11) ^ _mul(a[3], 13)
-        s[4 * c + 2] = _mul(a[0], 13) ^ _mul(a[1], 9) ^ _mul(a[2], 14) ^ _mul(a[3], 11)
-        s[4 * c + 3] = _mul(a[0], 11) ^ _mul(a[1], 13) ^ _mul(a[2], 9) ^ _mul(a[3], 14)
-
-
 def _enc_block(w, nr, blk):
-    s = list(blk)
-    _ark(s, w, 0)
-    for r in range(1, nr):
-        s = [_SBOX[x] for x in s]
-        _shift(s)
-        _mix(s)
-        _ark(s, w, r)
-    s = [_SBOX[x] for x in s]
-    _shift(s)
-    _ark(s, w, nr)
-    return bytes(s)
+    """AES 加密一个 16 字节块（state 按列主序，与标准 FIPS-197 一致）。"""
+    s = [blk[4 * c + r] for c in range(4) for r in range(4)]
+    for c in range(4):
+        for r in range(4):
+            s[4 * c + r] ^= w[c][r]
+    for rnd in range(1, nr + 1):
+        s = [_SBOX[b] for b in s]
+        # ShiftRows：第 r 行左移 r 列
+        t = s[:]
+        for r in range(1, 4):
+            for c in range(4):
+                t[4 * c + r] = s[4 * ((c + r) % 4) + r]
+        s = t
+        if rnd != nr:
+            t = s[:]
+            for c in range(4):
+                a0, a1, a2, a3 = t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]
+                s[4 * c + 0] = _xt(a0) ^ (_xt(a1) ^ a1) ^ a2 ^ a3
+                s[4 * c + 1] = a0 ^ _xt(a1) ^ (_xt(a2) ^ a2) ^ a3
+                s[4 * c + 2] = a0 ^ a1 ^ _xt(a2) ^ (_xt(a3) ^ a3)
+                s[4 * c + 3] = (_xt(a0) ^ a0) ^ a1 ^ a2 ^ _xt(a3)
+        for c in range(4):
+            for r in range(4):
+                s[4 * c + r] ^= w[4 * rnd + c][r]
+    return bytes(s[4 * c + r] for c in range(4) for r in range(4))
 
 
-def _dec_block(w, nr, blk):
-    s = list(blk)
-    _ark(s, w, nr)
-    for r in range(nr - 1, 0, -1):
-        _shift_inv(s)
-        s = [_INV[x] for x in s]
-        _ark(s, w, r)
-        _mix_inv(s)
-    _shift_inv(s)
-    s = [_INV[x] for x in s]
-    _ark(s, w, 0)
-    return bytes(s)
+# ---------------------------------------------------------------- GCM 解密
+def _gmul(x, y):
+    """GF(2^128) 乘法（GCM 用 R = 0xe1 << 120）。"""
+    z = 0
+    v = y
+    for i in range(128):
+        if (x >> (127 - i)) & 1:
+            z ^= v
+        if v & 1:
+            v = (v >> 1) ^ 0xE1000000000000000000000000000000
+        else:
+            v >>= 1
+    return z
 
 
-def _pkcs7(data):
-    n = 16 - (len(data) % 16)
-    return data + bytes([n]) * n
-
-
-def aes_cbc_enc(key, iv, data):
-    key, iv, data = _tob(key), _tob(iv), _tob(data)
-    if len(iv) != 16:
-        raise ValueError('IV 必须 16 字节，实际 %d' % len(iv))
-    w, nr = _expand(key)
-    data = _pkcs7(data)
-    out = bytearray()
-    prev = iv
-    for i in range(0, len(data), 16):
-        blk = bytes(x ^ y for x, y in zip(data[i:i + 16], prev))
-        prev = _enc_block(w, nr, blk)
-        out += prev
-    return bytes(out)
-
-
-def aes_cbc_dec(key, iv, data):
-    key, iv, data = _tob(key), _tob(iv), _tob(data)
-    if len(data) % 16:
-        raise ValueError('密文长度不是 16 的倍数（%d）' % len(data))
-    w, nr = _expand(key)
-    out = bytearray()
-    prev = iv
+def _ghash(h, data):
+    y = 0
     for i in range(0, len(data), 16):
         blk = data[i:i + 16]
-        plain = _dec_block(w, nr, blk)
-        out += bytes(x ^ y for x, y in zip(plain, prev))
-        prev = blk
-    if out and 1 <= out[-1] <= 16:
-        out = out[:-out[-1]]
+        if len(blk) < 16:
+            blk = blk + b'\x00' * (16 - len(blk))
+        y = _gmul(y ^ int.from_bytes(blk, 'big'), h)
+    return y
+
+
+def gcm_decrypt(key, iv, ct, tag, aad=b''):
+    """AES-GCM 解密。ct 不含 tag；tag 单独给。校验失败抛 ValueError。"""
+    import struct   # 惰性导入：见文件头
+    w, nr = _expand(key)
+    h = int.from_bytes(_enc_block(w, nr, b'\x00' * 16), 'big')
+    if len(iv) == 12:
+        j0 = int.from_bytes(iv + b'\x00\x00\x00\x01', 'big')
+    else:
+        j0 = _ghash(h, iv + b'\x00' * ((16 - len(iv) % 16) % 16)
+                    + struct.pack('>QQ', 0, len(iv) * 8))
+    y = _ghash(h, aad + b'\x00' * ((16 - len(aad) % 16) % 16)
+               + ct + b'\x00' * ((16 - len(ct) % 16) % 16)
+               + struct.pack('>QQ', len(aad) * 8, len(ct) * 8))
+    ek = int.from_bytes(_enc_block(w, nr, j0.to_bytes(16, 'big')), 'big')
+    if (ek ^ y).to_bytes(16, 'big') != tag:
+        raise ValueError('GCM 校验失败')
+    out = bytearray()
+    for i in range(0, len(ct), 16):
+        blk = ct[i:i + 16]
+        ctr = ((j0 & ~0xFFFFFFFF) | ((j0 + 1 + i // 16) & 0xFFFFFFFF)).to_bytes(16, 'big')
+        ks = _enc_block(w, nr, ctr)
+        out += bytes(a ^ b for a, b in zip(blk, ks))
     return bytes(out)
 
 
-# ------------------------------------------------------------------ RSA
-
-def _der_ints(der, out=None):
-    # 递归抠出所有 INTEGER，够取 n/e/d 用了，不引入 asn1 库
-    if out is None:
-        out = []
-    i = 0
-    while i < len(der):
-        tag = der[i]
-        i += 1
-        if i >= len(der):
-            break
-        ln = der[i]
-        i += 1
-        if ln & 0x80:
-            n = ln & 0x7f
-            ln = int.from_bytes(der[i:i + n], 'big')
-            i += n
-        body = der[i:i + ln]
-        i += ln
-        if tag == 0x02:
-            out.append(int.from_bytes(body, 'big'))
-        elif tag in (0x30, 0x31, 0xa0, 0x03, 0x04):
-            if tag == 0x03 and body[:1] == b'\x00':
-                body = body[1:]
-            _der_ints(body, out)
-    return out
+def gcm_encrypt(key, iv, pt, aad=b''):
+    """AES-GCM 加密（生成期造测试向量用，产物不会调它）。"""
+    import struct   # 惰性导入：见文件头
+    w, nr = _expand(key)
+    h = int.from_bytes(_enc_block(w, nr, b'\x00' * 16), 'big')
+    j0 = int.from_bytes(iv + b'\x00\x00\x00\x01', 'big') if len(iv) == 12 else \
+        _ghash(h, iv + b'\x00' * ((16 - len(iv) % 16) % 16) + struct.pack('>QQ', 0, len(iv) * 8))
+    out = bytearray()
+    for i in range(0, len(pt), 16):
+        blk = pt[i:i + 16]
+        ctr = ((j0 & ~0xFFFFFFFF) | ((j0 + 1 + i // 16) & 0xFFFFFFFF)).to_bytes(16, 'big')
+        ks = _enc_block(w, nr, ctr)
+        out += bytes(a ^ b for a, b in zip(blk, ks))
+    y = _ghash(h, aad + b'\x00' * ((16 - len(aad) % 16) % 16)
+               + bytes(out) + b'\x00' * ((16 - len(out) % 16) % 16)
+               + struct.pack('>QQ', len(aad) * 8, len(out) * 8))
+    ek = int.from_bytes(_enc_block(w, nr, j0.to_bytes(16, 'big')), 'big')
+    return bytes(out), (ek ^ y).to_bytes(16, 'big')
 
 
-def _rsa_pub(pem_b64):
-    der = b64d(pem_b64)
-    ints =[x for x in _der_ints(der) if x > 1]
-    if not ints:
-        raise ValueError('公钥里没有 INTEGER')
-    n = max(ints)
-    e = [x for x in ints if x != n and x < (1 << 32)]
-    e = e[0] if e else 65537
-    return n, e
+# ---------------------------------------------------------------- secp256r1
+_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+_A = (_P - 3) % _P
+_G = (0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+      0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5)
+_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
 
 
-def _rsa_priv(pem_b64):
-    der = b64d(pem_b64)
-    ints = _der_ints(der)
-    big = [x for x in ints if x > (1 << 255)]
-    if len(big) >= 2:
-        # PKCS#8 顺序是 n,e,d,p,q...；取最大的当 n，剩下的大数第一个当 d
-        n = max(big)
-        d = [x for x in big if x != n][0]
-        for x in big:
-            if x != n and x.bit_length() == n.bit_length():
-                d = x
-                break
-        return n, d
-    if len(ints) >= 3:
-        return ints[1], ints[2]
-    raise ValueError('私钥解析失败')
+def _padd(p, q):
+    if p is None:
+        return q
+    if q is None:
+        return p
+    if p[0] == q[0]:
+        if (p[1] + q[1]) % _P == 0:
+            return None
+        lam = (3 * p[0] * p[0] + _A) * pow(2 * p[1], _P - 2, _P) % _P
+    else:
+        lam = (q[1] - p[1]) * pow(q[0] - p[0], _P - 2, _P) % _P
+    x = (lam * lam - p[0] - q[0]) % _P
+    return x, (lam * (p[0] - x) - p[1]) % _P
 
 
-def rsa_enc_b64(pub_b64, data):
-    n, e = _rsa_pub(pub_b64)
-    k = (n.bit_length() + 7) // 8
-    msg = _tob(data)
-    if len(msg) > k - 11:
-        raise ValueError('待加密内容过长：%d > %d' % (len(msg), k - 11))
-    ps = bytes(random.randint(1, 255) for _ in range(k - 3 - len(msg)))
-    eb = b'\x00\x02' + ps + b'\x00' + msg
-    return base64.b64encode(pow(int.from_bytes(eb, 'big'), e, n).to_bytes(k, 'big')).decode()
+def _pmul(k, p):
+    r = None
+    while k:
+        if k & 1:
+            r = _padd(r, p)
+        p = _padd(p, p)
+        k >>= 1
+    return r
 
 
-def rsa_dec(pub_b64, data):
-    n, d = _rsa_priv(pub_b64)
-    k = (n.bit_length() + 7) // 8
-    raw = pow(int.from_bytes(b64d(data), 'big'), d, n).to_bytes(k, 'big')
-    if raw[:2] != b'\x00\x02':
-        return raw
-    idx = raw.find(b'\x00', 2)
-    return raw[idx + 1:]
+def ec_new():
+    """生成私钥与未压缩公钥（65 字节，0x04||X||Y）——对应 jar 里 keyGen+rawPub。"""
+    import os   # 惰性导入：见文件头
+    d = int.from_bytes(os.urandom(32), 'big') % _N
+    if d == 0:
+        d = 1
+    x, y = _pmul(d, _G)
+    return d, b'\x04' + x.to_bytes(32, 'big') + y.to_bytes(32, 'big')
 
 
-def rsa_dec_str(pub_b64, data):
-    return rsa_dec(pub_b64, data).decode('utf-8', 'ignore')
+def ec_shared(d, peer_pub):
+    """ECDH 共享密文：返回 x 坐标 32 字节，等价 JCE KeyAgreement("ECDH").generateSecret()。"""
+    if len(peer_pub) != 65 or peer_pub[0] != 4:
+        raise ValueError('对端公钥不是 65 字节未压缩点（%d 字节）' % len(peer_pub))
+    px = int.from_bytes(peer_pub[1:33], 'big')
+    py = int.from_bytes(peer_pub[33:65], 'big')
+    pt = _pmul(d, (px, py))
+    if pt is None:
+        raise ValueError('对端公钥在曲线上无效（点乘得无穷远点）')
+    return pt[0].to_bytes(32, 'big')
 
 
-def hexish(s):
-    # 344 个字母是全大写十六进制（172 字节，正好是 1024 位 RSA 块），
-    # 但同样是合法 base64 字符，必须先判 hex，否则会解出一堆乱码
-    s = str(s or '')
-    if len(s) < 2 or len(s) % 2:
-        return False
-    return all(c in '0123456789abcdefABCDEF' for c in s)
+# ---------------------------------------------------------------- HKDF / HMAC
+def hkdf(ikm, salt, info, hlen=None):
+    """HKDF-Extract + Expand 单块：PRK=HMAC(salt, ikm)，OKM=HMAC(PRK, info||0x01)。"""
+    import hashlib   # 惰性导入：见文件头
+    import hmac
+    h = hlen or 'sha256'
+    prk = hmac.new(salt if salt else b'\x00' * hashlib.new(h).digest_size,
+                   ikm, h).digest()
+    return hmac.new(prk, info.encode('utf-8') + b'\x01', h).digest()
 
 
-def raw_any(s):
-    return bytes.fromhex(s) if hexish(s) else b64d(s)
+def hm_hex(key, msg, hlen=None):
+    """HMAC 后转小写 hex（jar 里 hmac→hex 两步合一的等价）。"""
+    import hmac   # 惰性导入：见文件头
+    return hmac.new(key, msg, hlen or 'sha256').hexdigest()
 
 
-def rsa_dec_raw(pem_b64, raw):
-    n, d = _rsa_priv(pem_b64)
-    k = (n.bit_length() + 7) // 8
-    return pow(int.from_bytes(raw, 'big'), d, n).to_bytes(k, 'big')
+def md5_hex(s):
+    """jar 里 md5→hex 的等价（解析站 {md5} 占位要用）。"""
+    import hashlib   # 惰性导入：见文件头
+    return hashlib.md5(s.encode('utf-8') if isinstance(s, str) else s).hexdigest()
 
 
-def _unpad00(blk):
-    if blk[:2] == b'\x00\x02':
-        return blk[blk.find(b'\x00', 2) + 1:]
-    return blk
+def sha256_hex(s):
+    import hashlib   # 惰性导入：见文件头
+    return hashlib.sha256(s.encode('utf-8') if isinstance(s, str) else s).hexdigest()
 
 
-def _maybe_hex(s):
-    s = str(s or '')
-    return bytes.fromhex(s) if hexish(s) else s.encode()
+# ---------------------------------------------------------------- 内部契约
+_ec_new = ec_new
+_ec_shared = ec_shared
+_hkdf = hkdf
+_hm_hex = hm_hex
+_sha256_hex = sha256_hex
+_md5_hex = md5_hex
+_gcm_decrypt = gcm_decrypt
 
 
-def unwrap_obj(priv_b64, obj):
-    # 回包是 {code, msg, data:{response_key, keys}}，两种角色都试：
-    #   ① keys = base64 的 RSA 密文（里面 {"key","iv"}），response_key = hex 密文
-    #      ← 现行服务端是这个；key/iv 是 16 个可见字符，直接当 ASCII 用
-    #   ② response_key = RSA 密文，keys = base64 密文 ← jar 里 f() 的老写法
-    data = obj.get('data') if isinstance(obj, dict) else None
-    if not isinstance(data, dict):
-        return data
-    rk, ks = data.get('response_key'), data.get('keys')
-    if not rk or not ks:
-        return data
-    err = []
-    for wrap, ct in ((ks, rk), (rk, ks)):
-        try:
-            j = json.loads(_unpad00(rsa_dec_raw(priv_b64, raw_any(wrap))).decode('utf-8', 'ignore'))
-        except Exception as e:
-            err.append('rsa:%s' % str(e)[:60])
-            continue
-        pairs = [(_maybe_hex(j.get('key')), _maybe_hex(j.get('iv')))]
-        try:
-            pairs.append((str(j.get('key')).encode(), str(j.get('iv')).encode()))
-        except Exception:
-            pass
-        for kb, ib in pairs:
-            if len(kb) not in (16, 24, 32) or len(ib) != 16:
-                continue
-            try:
-                return json.loads(aes_cbc_dec(kb, ib, raw_any(ct)))
-            except Exception as e:
-                err.append('aes:%s' % str(e)[:60])
-    raise ValueError('响应解不开：%s' % '; '.join(err)[:240])
+def _ub64(s):
+    """url-safe base64 解码：-→+ _→/ 去空白 补 =（对应 jar 的 ub64）。"""
+    s = str(s or '').replace('-', '+').replace('_', '/')
+    s = s.replace('\n', '').replace('\r', '').replace(' ', '')
+    return base64.b64decode(s + '=' * ((4 - len(s) % 4) % 4))
 
 
-# ------------------------------------------------------------------ HTTP
-
-def http(url, method='POST', data=None, headers=None, timeout=12, ua=None, tries=2):
-    # 惰性导入：见文件头说明（壳里不一定有 urllib.request / urllib.parse /
-    # urllib.error / ssl，放顶层会让整个源在加载期就崩）
-    import ssl
-    import urllib.error
-    import urllib.parse
-    import urllib.request
-    method = (method or 'POST').upper()
-    body = None
-    if method == 'POST':
-        if isinstance(data, (bytes, bytearray)):
-            body = bytes(data)
-        else:
-            body = urllib.parse.urlencode(data or {}).encode()
-    hs = {'User-Agent': ua or UA, 'Accept': '*/*'}
-    if body is not None:
-        hs.setdefault('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8')
-    for k, v in (headers or {}).items():
-        if v is not None:
-            hs[k] = str(v)
-    last = ''
-    ctx = ssl._create_unverified_context()
-    for _ in range(max(1, tries)):
-        try:
-            rq = urllib.request.Request(url, data=body, headers=hs, method=method)
-            r = urllib.request.urlopen(rq, timeout=timeout, context=ctx)
-            return r.getcode(), r.read().decode('utf-8', 'ignore')
-        except urllib.error.HTTPError as e:
-            try:
-                return e.code, e.read().decode('utf-8', 'ignore')
-            except Exception:
-                return e.code, ''
-        except Exception as e:
-            last = '%s: %s' % (type(e).__name__, str(e)[:120])
-    raise IOError('请求失败 %s %s → %s' % (method, url, last))
-
-
-def http_json(url, method='POST', data=None, headers=None, **kw):
-    st, tx = http(url, method, data, headers, **kw)
-    try:
-        return json.loads(tx)
-    except ValueError:
-        raise IOError('返回不是 JSON（HTTP %s，%d 字节）：%s'
-                      % (st, len(tx), tx[:120].replace('\n', ' ')))
-
-
-# ------------------------------------------------------------------ JSON
-
-def jget(obj, path, default=None):
-    if not path:
-        return obj
-    p = path[2:] if path.startswith('$.') else path.lstrip('$.')
-    if not p:
-        return obj
+def _dig(obj, path):
+    """按 a.b.0.c 取值；取不到返回 None（缺 _pick 后各段共用这一个）。"""
     cur = obj
-    for seg in p.split('.'):
-        if seg == '':
+    for seg in str(path or '').split('.'):
+        if not seg:
             continue
-        if isinstance(cur, list):
-            try:
-                cur = cur[int(seg)]
-            except Exception:
-                return default
-            continue
-        if not isinstance(cur, dict):
-            return default
-        if seg not in cur:
-            return default
-        cur = cur[seg]
+        if isinstance(cur, dict):
+            cur = cur.get(seg)
+        elif isinstance(cur, (list, tuple)) and seg.isdigit():
+            i = int(seg)
+            cur = cur[i] if i < len(cur) else None
+        else:
+            return None
     return cur
 
 
-def jlist(obj, path):
-    # 'a.b[]' 表示「取 a.b 这个数组」，'a.b' 也当数组取
-    p = path or ''
-    if p.endswith('[]'):
-        p = p[:-2]
-    v = jget(obj, p)
-    return v if isinstance(v, list) else []
+
+def _rnd(n):
+    """对应 jar 的 hexRand(n)：(n+1)//2 字节随机 → 小写 hex → 取前 n 字符。"""
+    import os as _os
+    n = int(n or 32)
+    return _os.urandom((n + 1) // 2).hex()[:n]
+
+def _enc(s):
+    """对应 jar 的 enc()：UTF-8 urlencode。签名与发出去的必须是同一串。"""
+    import urllib.parse as _up
+    return _up.quote(str('' if s is None else s), safe='')
 
 
-# ------------------------------------------------------------------ 站点
-
-def head_ok(url, timeout=5):
-    # 惰性导入：见文件头说明
-    import ssl
-    import urllib.error
-    import urllib.request
-    try:
-        rq = urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA})
-        r = urllib.request.urlopen(rq, timeout=timeout,
-                                   context=ssl._create_unverified_context())
-        return 200 <= r.getcode() < 500
-    except urllib.error.HTTPError as e:
-        return 200 <= e.code < 500
-    except Exception:
-        return False
-
-
-def pick_base(ext, spec=None):
-    # ext.site 可能是列表，也可能是一行纯文本；逐个 HEAD，第一个通的用
-    spec = spec or {}
-    cands = []
-    v = (ext or {}).get('site')
-    if isinstance(v, str):
-        cands.append(v)
-    elif isinstance(v, (list, tuple)):
-        cands = [x for x in v if x]
-    if not cands:
-        cands = list(spec.get('bases') or [])
-    cands = [c.rstrip('/') for c in cands
-             if isinstance(c, str) and c.startswith('http')]
-    if not cands:
-        return ''
-    if spec.get('no_check'):
-        return cands[0]
-    for c in cands:
-        if head_ok(c):
-            return c
-    return cands[0]
-
-
-# ====================================================================
-# 协议（改这里就够了；里面是标准 JSON，注释写在外面）
-# ====================================================================
-SPEC = json.loads('{\n "name": "MiNOXSJ",\n "cls": "MiNOXSJ",\n "family": "aes-signed",\n "ua": "okhttp/4.12.0",\n "base_from": "ext.site",\n "auth": {},\n "crypto": {\n  "cipher": "aes",\n  "mode": "",\n  "pad": "pkcs7",\n  "rsa": "",\n  "digest": "md5",\n  "pub": "",\n  "priv": "",\n  "salt": "(?i)^https?://.*(\\\\.m3u8|\\\\.mp4).*",\n  "hex_upper": false\n },\n "header": {\n  "lang": "zh_cn"\n },\n "entries": {\n  "homeContent": {\n   "steps": [\n    {\n     "path": "/api/v1/category/videos",\n     "method": "post"\n    }\n   ],\n   "resp": [\n    "type_id",\n    "type_name",\n    "class",\n    "filters",\n    "videos",\n    "list"\n   ],\n   "classes": [\n    [\n     "1",\n     "电影"\n    ],\n    [\n     "2",\n     "连续剧"\n    ],\n    [\n     "3",\n     "综艺"\n    ],\n    [\n     "4",\n     "动漫"\n    ],\n    [\n     "20",\n     "短剧"\n    ],\n    [\n     "21",\n     "少儿"\n    ],\n    [\n     "22",\n     "漫剧"\n    ],\n    [\n     "23",\n     "纪录片"\n    ]\n   ],\n   "fields": [\n    "class"\n   ]\n  },\n  "categoryContent": {\n   "steps": [\n    {\n     "path": "/api/v1/category/videos",\n     "method": "post"\n    }\n   ],\n   "resp": [\n    "videos",\n    "pagination",\n    "total_pages",\n    "total",\n    "page",\n    "pagecount",\n    "limit",\n    "list"\n   ],\n   "list": "$.list",\n   "fields": [\n    "sort",\n    "area",\n    "year",\n    "lang",\n    "class",\n    "page",\n    "limit"\n   ],\n   "body": {\n    "sort": "{sort|d_id}",\n    "area": "{area|0}",\n    "year": "{year|0}",\n    "lang": "{lang|0}",\n    "class": "{tid}",\n    "page": "{pg}",\n    "limit": "30"\n   }\n  },\n  "detailContent": {\n   "steps": [\n    {\n     "path": "/api/v1/video/detail",\n     "method": "post"\n    }\n   ],\n   "fields": [\n    "player"\n   ],\n   "resp": [\n    "vod_info",\n    "vod_url_with_player",\n    "play_from",\n    "player",\n    "name",\n    "playUrl",\n    "play_url",\n    "url",\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_blurb",\n    "vod_play_from",\n    "vod_play_url",\n    "list"\n   ],\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic"\n   }\n  },\n  "playerContent": {\n   "steps": [\n    {\n     "path": "/api/v1/vod/ticket",\n     "method": "post"\n    },\n    {\n     "path": "http",\n     "method": "post"\n    }\n   ],\n   "resp": [\n    "parse",\n    "url",\n    "header",\n    "token",\n    "ticket"\n   ],\n   "url": "$.url",\n   "fields": [\n    "url",\n    "token"\n   ]\n  },\n  "searchContent": {\n   "steps": [\n    {\n     "path": "/api/v1/search",\n     "method": "post"\n    }\n   ],\n   "resp": [\n    "hits",\n    "total_pages",\n    "page",\n    "pagecount",\n    "limit",\n    "total",\n    "list"\n   ],\n   "list": "$.list",\n   "fields": [\n    "page",\n    "limit"\n   ],\n   "body": {\n    "page": "{pg}",\n    "limit": "30"\n   }\n  }\n },\n "conf": {\n  "paths": 100,\n  "fields": 90,\n  "crypto": 95,\n  "classes": 100,\n  "filters": 0,\n  "map": 80\n },\n "todo": [\n  "没找到 RSA 公钥：如果源要发加密包，得手工补",\n  "没找到 RSA 私钥：回包若是加密的，解不开",\n  "没读到筛选 JSON，筛选项为空",\n  "playerContent 有 2 个请求，字段归属按路径归段，需人核一次"\n ]\n}')
-
-# 默认 ext（TVBox 配置里可以不给，给了就以配置为准）
-EXT_DEFAULT = json.loads('{}')
-
-# ====================================================================
-# 通用解释器
-# ====================================================================
-
-def _D(obj, **kw):
-    """壳约定：Spider 方法返回 dict，而不是 json 文本。
-
-    影视仓拿到 str 时不会自己解析，栏目会被整个丢掉 —— 界面表现就是主页一片空白、
-    连一个分类都不显示。所以这里直接把对象返回去；**kw 只是为了保留调用点
-    （json.dumps(..., ensure_ascii=False)）的原样形态，一律忽略。
-    """
-    return obj
+def _canon(q):
+    """canonicalQuery：按 '=' 前的 key 排序（jar 里是 String.compareTo）。"""
+    items = [x for x in str(q or '').split('&') if x]
+    items.sort(key=lambda s: s.split('=')[0])
+    return '&'.join(items)
 
 
 class Spider(object):
-    """影视仓 / TVBox 的 python 源接口。全部行为由上面的 SPEC 决定。"""
+    NAME = NAME
+    VERSION = VERSION
 
     def __init__(self):
-        self.base = ''
-        self.token = ''
-        self.uid = ''
-        self.ext = {}
-        self.ready = False
-        self.last_error = ''
-
-    # ---------------------------------------------------------- 框架接口
-
-    def getName(self):
-        return SPEC.get('name') or 'jarscan'
+        self.extend = ''
+        self._host = SPEC.get('host') or ''
+        self._dev = ''
+        self._sess = None
+        self._err = ''
 
     def init(self, extend=''):
+        """extend 可带 host=…，给换线用；其余情况一律用 SPEC 里的 host。"""
         try:
-            if not extend and EXT_DEFAULT:
-                extend = json.dumps(EXT_DEFAULT, ensure_ascii=False)
-            self.ext = json.loads(extend) if extend else {}
-            if not isinstance(self.ext, dict):
-                self.ext = {}
+            self.extend = str(extend or '').strip()
         except Exception:
-            self.ext = {}
-        if 'site' not in self.ext:
-            for k in ('host', 'url', 'api'):
-                if isinstance(self.ext.get(k), str) and self.ext[k].startswith('http'):
-                    self.ext['site'] = self.ext[k]
-                    break
-        self.base = pick_base(self.ext, {'bases': SPEC.get('bases') or []})
-        if not self.base:
-            # ext 没给站点时，用 SPEC 里写死的绝对 URL 反推一个 base
-            for it in (SPEC.get('entries') or {}).values():
-                for st in (it.get('steps') or []):
-                    m = re.match(r'^(https?://[^/]+)', st.get('path') or '')
-                    if m:
-                        self.base = m.group(1)
-                        break
-                if self.base:
-                    break
-        # 轮换队列：探测出来的优先，其余按原顺序垫后（域名会轮换失效）
-        cands = []
-        for v in (self.ext.get('site'), (SPEC.get('bases') or [])):
-            if isinstance(v, str):
-                v = [x.strip() for x in v.split(',') if x.strip()]
-            for u in (v or []):
-                if u not in cands:
-                    cands.append(u)
-        self._bases = ([self.base] if self.base else []) + [u for u in cands if u != self.base]
-        if not self.base:
-            self.last_error = '没有可用域名（ext.site 为空且 SPEC.bases 为空）'
-            return
+            self.extend = ''
+        self._host = SPEC.get('host') or ''
+        for part in self.extend.replace('&', ',').split(','):
+            part = part.strip()
+            if part.lower().startswith('host='):
+                self._host = part[5:].strip().rstrip('/')
+        if not self._dev:
+            self._dev = _rnd((SPEC.get('device') or {}).get('dev_len') or 32)
+        return None
+
+    @staticmethod
+    def _clean(s):
         try:
-            self._login()
-            self.ready = True
-        except Exception as e:
-            self.ready = False
-            self.last_error = '%s: %s' % (type(e).__name__, e)
+            return re.sub(r'<[^>]+>', '', str(s or '')).replace('\u3000', ' ').strip()
+        except Exception:
+            return str(s or '')
 
-    # ---------------------------------------------------------- 登录
-
-    def _login(self):
-        fam = SPEC.get('family') or ''
-        if fam == 'gz360-device':
-            return self._login_gz()
-        au = SPEC.get('auth') or {}
-        if au.get('token'):
-            self.token = str(au['token'])
-        if au.get('uid'):
-            self.uid = str(au['uid'])
-
-    def _login_gz(self):
-        au = SPEC.get('auth') or {}
-        dev = str(au.get('device_id') or '1a2b3c4d5e6f7g8h')
-        hot = str(au.get('hot_key') or '')
-        paths = au.get('paths') or {}
-        new_key = sha1_hex(uuid.uuid4().hex).upper()
-        buf = int32(int(time.time())) + int32(random.randint(-2147483648, 2147483647))
-        buf += bytes([3, 0]) + int32(jhash(dev))
-        if hot:
-            buf += int32(jhash(hmac_sha1_b64(hot, buf)))
-        old_key = b64e(buf)
-        body = {'new_key': new_key, 'old_key': old_key}
-        try:
-            d = self._req(paths.get('signIn') or '/App/Authentication/Device/signIn', body)
-        except IOError as e:
-            if 'code=403' not in str(e):
-                raise
-            body['recommend_id'] = ''
-            d = self._req(paths.get('signUp') or '/App/Authentication/Device/signUp', body)
-        self.token = str(d.get('token') or '')
-        self.uid = str(d.get('app_user_id') or '')
-        if not self.token:
-            raise IOError('登录没拿到 token：%r' % (list(d.keys())[:8],))
-
-    # ---------------------------------------------------------- 请求
-
-    def _req(self, path, params, method=''):
-        fam = SPEC.get('family') or ''
-        if fam == 'gz360-device':
-            return self._req_gz(path, params)
-        return self._req_plain(path, params, method)
-
-    def _req_plain(self, path, params, method=''):
-        if not path:
-            return {}
-        url = self._rebase(path)
-        hdr = dict(SPEC.get('header') or {})
-        m = (method or SPEC.get('method') or 'post').lower()
-        if m == 'get':
-            return self._plain(url, 'GET', params or None, hdr)
-        try:
-            return self._plain(url, 'POST', params, hdr)
-        except IOError as e:
-            # 405/404 基本都是「其实该用 GET」；试一次 GET，通了就记住
-            msg = str(e)
-            if not any(x in msg for x in ('HTTP 405', 'HTTP 404', 'code=405', 'code=404')):
-                raise
-            d = self._plain(url, 'GET', params or None, hdr)
-            SPEC['method'] = 'get'
-            return d
-
-    def _plain(self, url, verb, params, hdr):
-        d = http_json(url, verb, params, hdr)
-        code = d.get('code') if isinstance(d, dict) else None
-        if code not in (None, 0, 1, 200):
-            raise IOError('code=%s msg=%s' % (code, d.get('msg') or d.get('message')))
-        return d
-
-    def _req_gz(self, path, params):
-        c = SPEC.get('crypto') or {}
-        k1, k2 = randstr(16), randstr(16)
-        body = json.dumps(params, ensure_ascii=False, separators=(',', ':'))
-        enc = hex_up(aes_cbc_enc(k1, k2, body))
-        keys = rsa_enc_b64(c.get('pub') or '',
-                           json.dumps({'key': k1, 'iv': k2}, separators=(',', ':')))
-        ts = str(int(time.time()))
-        pairs = [('token_id', ''), ('token', self.token), ('phone_type', '1'),
-                 ('request_key', enc), ('app_id', '1'), ('time', ts), ('keys', keys)]
-        raw = ','.join('%s=%s' % kv for kv in pairs) + (c.get('salt') or '')
-        pairs.append(('signature', md5_hex(raw).upper()))
-        pairs.append(('phone_model', 'xiaomi-m2102k1c'))
-        pairs.append(('ad_version', ''))
-        hdr = dict(SPEC.get('header') or {})
-        hdr['User-Agent'] = SPEC.get('ua') or 'okhttp/3.12.0'
-        hdr['referer'] = self.base
-        obj = self._send(path, pairs)
-        code = obj.get('code')
-        if code != 200:
-            raise IOError('code=%s msg=%s' % (code, obj.get('msg') or obj.get('message')))
-        if c.get('priv'):
-            return unwrap_obj(c['priv'], obj)
-        return obj.get('data') or {}
-
-    def _send(self, path, pairs):
-        """带域名轮换的发送：传输层坏 / 路由不存在就换下一个域名，协议错不换。"""
-        last = ''
-        for base in (self._bases or [self.base])[:4]:
-            if not base:
-                continue
-            url = path if path.startswith('http') else base + path
-            hdr = dict(SPEC.get('header') or {})
-            hdr['User-Agent'] = SPEC.get('ua') or 'okhttp/3.12.0'
-            hdr['referer'] = base
-            try:
-                st, tx = http(url, 'POST', dict(pairs), hdr)
-            except Exception as e:
-                last = '%s @%s' % (type(e).__name__, base)
-                continue
-            try:
-                obj = json.loads(tx)
-            except ValueError:
-                last = 'HTTP %s 非 JSON @%s' % (st, base)
-                if st and st < 500:
-                    raise IOError(last + '：' + tx[:80])
-                continue
-            self.base = base
-            if obj.get('code') in (300, 301, 302, 303, 304, 305):
-                return obj          # 签名/token 类错误，换域名没用
-            if obj.get('code') == 200:
-                return obj
-            last = 'code=%s msg=%s @%s' % (obj.get('code'), obj.get('msg') or '', base)
-        raise IOError(last or '没有可用域名')
-
-    def _rebase(self, path):
-        """jar 里写死的域名基本都换过好几轮了：ext 给了站点就顶掉它的 host。
-
-        只认「纯主机」形态的 site，避免把 .txt 之类的分发地址当 host。
-        """
-        if not path.startswith('http'):
-            return (self.base or '') + path
-        site = self.ext.get('site') if isinstance(self.ext, dict) else ''
-        if isinstance(site, list):
-            site = site[0] if site else ''
-        if not isinstance(site, str) or not re.match(r'^https?://[^/]+/?$', site.strip()):
-            return path
-        rest = path.split('://', 1)[1]
-        rest = rest[rest.find('/'):] if '/' in rest else '/'
-        return site.strip().rstrip('/') + rest
-
-    # ---------------------------------------------------------- 取值
-
-    def _fill(self, body, kw=None):
-        kw = dict(kw or {})
-        base = {'tid': '', 'pg': '1', 'key': '', 'id': '', 'flag': '',
-                'ts': str(int(time.time())),
-                'token': self.token, 'uid': self.uid}
-        base.update(kw)
-        ext = self.ext if isinstance(self.ext, dict) else {}
-        ext = ext.get('extend') if isinstance(ext.get('extend'), dict) else ext
-        out = {}
-        for k, t in (body or {}).items():
-            if not isinstance(t, str):
-                out[k] = t
-                continue
-            m = re.match(r'^\{(\w+)(?:\|(.*))?\}$', t)
-            if not m:
-                out[k] = t
-                continue
-            name, dft = m.group(1), m.group(2)
-            v = base.get(name)
+    def _raw(self, url, method='GET', body=None, heads=None, timeout=20):
+        """发一个请求，返回 (状态码, 文本)。requests 优先，urllib 兜底。"""
+        h = {'User-Agent': (SPEC.get('ua') or 'okhttp/4.12.0')}
+        for k, v in (heads or {}).items():
             if v in (None, ''):
-                v = ext.get(name, dft if dft is not None else '')
-            out[k] = '' if v is None else str(v)
+                continue          # 抽不到值的头不发，避免空串去撞服务端校验
+            h[k] = str(v)
+        rq = self._rq()
+        if rq is not None:
+            try:
+                r = rq.request(str(method).upper(), url,
+                               data=(body.encode('utf-8') if body else None),
+                               headers=h, timeout=timeout, verify=False)
+                return int(getattr(r, 'status_code', 0) or 0), (getattr(r, 'text', '') or '')
+            except Exception as e:
+                self._err = 'requests 异常'
+        try:
+            import urllib.request as _u
+            u = _u.Request(url, data=(body.encode('utf-8') if body else None),
+                           headers=h, method=str(method).upper())
+            r = _u.urlopen(u, timeout=timeout)
+            return int(getattr(r, 'status', 200) or 200), r.read().decode('utf-8', 'ignore')
+        except Exception:
+            self._err = self._err or '网络失败'
+            return 0, ''
+
+    def _ensure(self):
+        """握手换会话。返回 {'sk','bk','sid'}；失败返回 None 并记 self._err。
+
+        会话有有效期（SPEC['sess']['expires'] 秒，服务端给多少用多少），
+        这里按「提前 60s 过期」处理，避免卡在边界上被拒一次。
+        """
+        now = int(time.time())
+        if self._sess and self._sess.get('exp', 0) > now:
+            return self._sess
+        dev = SPEC.get('device') or {}
+        if not self._dev:
+            self._dev = _rnd(dev.get('dev_len') or 32)
+        d, cpub = _ec_new()
+        # 身份值（brand/manufacturer/model/so_version）抽不到就不发：
+        # 拿样本的 Xiaomi/MI 8 顶上，在别家站就是「冒充设备」，服务端一致性校验
+        # 一开就整源 4604。少发字段顶多被要求补齐，发错字段是直接判死。
+        # platform/sig_src 是协议语义（Android 端 / java 层签名），不是身份，保留缺省。
+        _body = {
+            'platform': dev.get('platform') or 'android',
+            'version': SPEC.get('app_version') or '',
+            'device_id': self._dev,
+            'client_pub': base64.b64encode(cpub).decode('ascii'),
+            'device_brand': dev.get('brand'),
+            'device_manufacturer': dev.get('manufacturer'),
+            'device_model': dev.get('model'),
+            'sig_src': dev.get('sig_src') or 'java',
+            'so_version': dev.get('so_version'),
+        }
+        body = json.dumps({k: v for k, v in _body.items() if v not in (None, '')},
+                          separators=(',', ':'))
+        st, txt = self._raw(self._host.rstrip('/') + str((SPEC.get('paths') or {}).get('init') or ''),
+                            'POST', body, {'Content-Type': 'application/json; charset=utf-8'})
+        j = {}
+        try:
+            j = json.loads(txt or '{}')
+        except Exception:
+            j = {}
+        dd = j.get('data') if isinstance(j, dict) else None
+        if not isinstance(dd, dict) or not dd.get('server_pub'):
+            self._err = '握手失败（HTTP %s）' % st
+            return None
+        secret = _ec_shared(d, base64.b64decode(str(dd.get('server_pub') or '')))
+        sid = str(dd.get('session_id') or '')
+        hk = SPEC.get('hkdf') or {}
+        s_ikm = hk.get('alg') or 'sha256'
+        sk = _hkdf(secret, sid.encode('utf-8'), hk.get('sign') or '', s_ikm)
+        bk = _hkdf(secret, sid.encode('utf-8'), hk.get('body') or '', s_ikm)
+        ttl = 0
+        try:
+            ttl = int(dd.get('expires_in') or 0)
+        except Exception:
+            ttl = 0
+        self._sess = {'sk': sk, 'bk': bk, 'sid': sid,
+                      'exp': now + max(ttl - 60, 60)}
+        return self._sess
+
+    def _api(self, path, query='', method='GET', body=None):
+        """签一个请求 + 解一层报文。返回响应里的 data（已解密）。
+
+        返回 {} 表示没拿到可用数据，原因记在 self._err 里。绝不抛异常：
+        壳会把异常吞掉只显示空白，留日志比留栈更容易定位。
+        """
+        if not self._ensure():
+            return {}
+        q = _canon(query)
+        url = self._host.rstrip('/') + str(path or '')
+        if q:
+            url += ('&' if '?' in url else '?') + q
+        sg = SPEC.get('sig') or {}
+        hm = sg.get('heads_map') or {}
+        hd = {'Content-Type': 'application/json; charset=utf-8',
+              hm.get('sid') or 'X-Session-Id': (self._sess or {}).get('sid') or '',
+              hm.get('dev') or 'X-Device-Id': self._dev,
+              hm.get('app_version') or 'X-App-Version': str(SPEC.get('app_version') or ''),
+              hm.get('version_code') or 'X-Version-Code': str((SPEC.get('device') or {}).get('version_code') or ''),
+              'app-os': (SPEC.get('device') or {}).get('platform') or 'android'}
+        hd.update(sg.get('heads') or {})
+        hd.update(self._sign(str(path), q, method, body))
+
+        rows = []
+        for _i in range(int(sg.get('retry') or 1)):
+            st, txt = self._raw(url, method, body, hd)
+            if st == 200 and txt:
+                try:
+                    rows = [json.loads(txt)]
+                except Exception:
+                    rows = []
+                if rows:
+                    break
+        if not rows:
+            self._err = '请求空响应（%s %s）' % (method, path)
+            return {}
+        j = rows[0]
+        if not isinstance(j, dict):
+            self._err = '响应不是 JSON 对象（%s %s）' % (method, path)
+            return {}
+        dd = j.get('data')
+        ok = j.get('code')
+        if dd is None or (isinstance(dd, dict) and not dd and ok not in (None, 1, 0, 200)):
+            self._err = '响应无 data：code=%s msg=%s' % (ok, str(j.get('msg') or '')[:40])
+            return {}
+        if isinstance(dd, dict) and dd.get('enc') and dd.get('payload'):
+            raw = _ub64(str(dd.get('payload') or ''))
+            gc = SPEC.get('gcm') or {}
+            iv_n = int(gc.get('iv') or 12)
+            tag_n = int(gc.get('tag') or 16)
+            try:
+                dd = json.loads(_gcm_decrypt((self._sess or {}).get('bk') or b'',
+                                             raw[:iv_n], raw[iv_n:-tag_n],
+                                             raw[-tag_n:]).decode('utf-8', 'ignore'))
+            except Exception:
+                self._err = '报文解密失败（GCM 校验不过，多半是 body key 不对）'
+                return {}
+        if not isinstance(dd, dict):
+            self._err = 'data 不是对象（%s）' % type(dd).__name__
+            return {}
+        return dd
+
+    def _rows(self, arr):
+        """列表行映射：候选键按 SPEC['list'] 给的顺序取，第一非空胜出。
+
+        不写死键名是因为同一 SDK 下不同站的自有字段名不一样（id/title 与
+        vod_id/vod_name 两种都出现过），靠 SPEC 声明，改站时只改 SPEC。
+        """
+        lm = SPEC.get('list') or {}
+        out = []
+        for it in (arr or []):
+            if not isinstance(it, dict):
+                continue
+            def g(key, dflt=''):
+                for k in (lm.get(key) or []):
+                    v = it.get(k)
+                    if v not in (None, ''):
+                        return v
+                return dflt
+            vid = str(g('id') or '')
+            nm = str(g('name') or '')
+            if not vid or not nm:
+                continue
+            pic = str(g('pic') or '')
+            if pic.startswith('//'):
+                pic = 'https:' + pic
+            row = {'vod_id': vid, 'vod_name': nm, 'vod_pic': pic,
+                   'vod_remarks': str(g('remark') or '')}
+            yr = g('year', None)
+            if yr not in (None, ''):
+                row['vod_year'] = str(yr)
+            for k, cand in (('vod_area', 'area'), ('vod_actor', 'actor'),
+                            ('vod_director', 'director'), ('vod_score', 'score')):
+                v = g(cand, None)
+                if v not in (None, ''):
+                    row[k] = str(v)
+            out.append(row)
         return out
 
-    def _pick(self, raw, names):
-        for n in names:
-            v = raw.get(n)
-            if v not in (None, ''):
-                return v
-        return ''
-
-    def _v(self, raw, mp):
-        mp = mp or {}
-        get = lambda k, al: (raw.get(mp.get(k)) if mp.get(k) else None) or self._pick(raw, al)  # noqa: E731
-        v = {
-            'vod_id': str(get('vod_id', ('vod_id', 'id', 'vid', 'd_id')) or ''),
-            'vod_name': str(get('vod_name', ('vod_name', 'c_name', 'name', 'title')) or ''),
-            'vod_pic': str(get('vod_pic', ('vod_pic', 'c_pic', 'pic', 'cover')) or ''),
-        }
-        for key, al in (('vod_remarks', ('new_continue', 'vod_remarks', 'vod_continu', 'remarks')),
-                        ('vod_year', ('vod_year', 'vod_addtime', 'year')),
-                        ('vod_area', ('vod_area', 'area')),
-                        ('vod_actor', ('vod_actor', 'actor')),
-                        ('vod_director', ('vod_director', 'vod_directed', 'director')),
-                        ('vod_content', ('vod_use_content', 'vod_content', 'content'))):
-            val = get(key, al)
-            if val not in (None, ''):
-                v[key] = str(val)
-        sc = get('vod_score', ('vod_scroe', 'vod_score', 'vod_douban_score', 'score'))
-        if sc not in (None, ''):
-            v['vod_remarks'] = ('%s 评分:%s' % (v.get('vod_remarks', ''), sc)).strip()
-        return v
-
-    def _list(self, entry, kw=None):
-        item = (SPEC.get('entries') or {}).get(entry) or {}
-        step = (item.get('steps') or [{}])[0]
-        d = self._req(step.get('path') or '', self._fill(item.get('body'), kw),
-                      step.get('method') or '')
-        lst = jlist(d, item.get('list') or '$.list')
-        return [self._v(x, item.get('map')) for x in lst if isinstance(x, dict)]
-
-    # ---------------------------------------------------------- 六个入口
-
     def homeContent(self, filter=False):
-        item = (SPEC.get('entries') or {}).get('homeContent') or {}
-        out = {}
-        classes = [{'type_id': a, 'type_name': b} for a, b in (item.get('classes') or [])]
-        if classes:
-            out['class'] = classes
-        if filter and item.get('filters'):
-            out['filters'] = item['filters']
-        return _D(out, ensure_ascii=False)
+        try:
+            ch = (SPEC.get('channels') or {}).get('items') or []
+            classes = [{'type_id': str(t), 'type_name': str(n)} for t, n in ch]
+            if not classes:
+                classes = [{'type_id': 'all', 'type_name': '全部'}]
+            filters = {}
+            fd = SPEC.get('filters') or {}
+            bt = fd.get('by_tid') or {}
+            for tid, _n in (ch or [['all', '全部']]):
+                # jar 里每个频道的筛选组不同（电视剧没有「地区」，电影才有点播和院线），
+                # 所以按 type_id 各给一套；没定义的频道就是空列表，壳里不显示筛选条。
+                keys = bt.get(str(tid)) or ([] if bt else (fd.get('keys') or []))
+                item = []
+                for key, name, vals in keys:
+                    if not vals:
+                        continue
+                    item.append({'key': key, 'name': name,
+                                 'value': [{'n': v[0], 'v': v[1]} for v in vals]})
+                filters[str(tid)] = item
+            return {'class': classes, 'filters': filters, 'list': []}
+        except Exception:
+            return {'class': [{'type_id': 'all', 'type_name': '全部'}],
+                    'filters': {}, 'list': []}
 
     def homeVideoContent(self):
-        item = (SPEC.get('entries') or {}).get('homeVideoContent') or {}
-        try:
-            return _D({'list': self._list('homeVideoContent')}, ensure_ascii=False)
-        except Exception as e:
-            return _D({'list': [], 'msg': str(e)}, ensure_ascii=False) \
-                if item else _D({'list': []})
+        return {'list': []}
 
+    # ---------------------------------------------------------------- 分类
     def categoryContent(self, tid, pg, filter=False, extend=None):
+        """分类列表。query 模板、响应键名、页数字段全在 SPEC，换站只改 SPEC。"""
         try:
-            lst = self._list('categoryContent', {'tid': str(tid), 'pg': str(pg)})
-        except Exception as e:
-            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
-                              ensure_ascii=False)
-        n = int(pg or 1)
-        return _D({'list': lst, 'page': n, 'pagecount': 9999,
-                           'limit': 90, 'total': 999999}, ensure_ascii=False)
-
-    def searchContent(self, key, quick=False):
-        try:
-            lst = self._list('searchContent', {'key': key})
-        except Exception as e:
-            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
-                              ensure_ascii=False)
-        return _D({'list': lst}, ensure_ascii=False)
+            t = str(tid or '1')
+            if t == 'all':
+                t = str((((SPEC.get('channels') or {}).get('items') or [['1']])[0][0]))
+            p = int(str(pg).strip() or 1) if str(pg).strip().isdigit() else 1
+            p = max(1, p)
+            qm = SPEC.get('query') or {}
+            q = str(qm.get('list') or 'page={pg}&page_size=20&type_id={tid}')
+            q = q.replace('{pg}', str(p)).replace('{tid}', _enc(t))
+            ext = extend if isinstance(extend, dict) else {}
+            for k, v in ext.items():
+                if v not in (None, ''):
+                    q += '&' + str(k) + '=' + _enc(v)
+            rs = SPEC.get('resp') or {}
+            d = self._api(str((SPEC.get('paths') or {}).get('list') or ''), q)
+            lst = self._rows(d.get(rs.get('list_key') or 'videos') or [])
+            pc = _dig(d, rs.get('total') or 'pagination.total_pages')
+            try:
+                pc = int(pc or 0)
+            except Exception:
+                pc = 0
+            if pc <= 0:
+                pc = max(1, p + (1 if lst else 0))
+            return {'list': lst, 'page': p, 'pagecount': pc,
+                    'limit': int(rs.get('page_size') or 20),
+                    'total': int(_dig(d, rs.get('count') or 'pagination.total') or 0) or pc * 20}
+        except Exception:
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
 
     def detailContent(self, ids):
-        item = (SPEC.get('entries') or {}).get('detailContent') or {}
-        vid = str(ids[0] if isinstance(ids, (list, tuple)) else ids)
-        steps = item.get('steps') or []
-        info_step = next((s for s in steps if s.get('role') == 'info'), steps[0] if steps else {})
-        ep_step = next((s for s in steps if s.get('role') == 'episodes'), None)
+        """详情。线路在 SPEC['detail']['lines'] 指定的键里（这个 SDK 放两层深），
+        每元素有线路名与集串，集串用 SPEC['detail'] 的 ep_sep/ep_kv 分隔。"""
+        did = ''
         try:
-            d = self._req(info_step.get('path') or '',
-                          self._fill(info_step.get('body'), {'id': vid}))
-            info = jget(d, info_step.get('info') or '$.vodInfo') or d
-            v = self._v(info if isinstance(info, dict) else {}, item.get('map'))
-            v['vod_id'] = vid
-            if ep_step:
-                ep = self._req(ep_step.get('path') or '',
-                               self._fill(ep_step.get('body'), {'id': vid}))
-                lines = jlist(ep, ep_step.get('list') or '$.list')
-                order = item.get('quality_order') or ['1080']
-                epspec = item.get('episode') or {}
-                pkey = epspec.get('param') or 'play.{q}.param'
-                tkey = epspec.get('title') or 'title'
-                urls = []
-                for i, line in enumerate(lines):
-                    if not isinstance(line, dict):
-                        continue
-                    param = ''
-                    for q in order:
-                        cand = jget(line, pkey.replace('{q}', str(q)))
-                        if cand:
-                            param = str(cand)
-                            break
-                    if not param:
-                        continue
-                    title = str(jget(line, tkey) or (i + 1))
-                    urls.append('%s$%s' % (title, b64e(param)))
-                if urls:
-                    v['vod_play_from'] = item.get('from') or SPEC.get('name') or ''
-                    v['vod_play_url'] = '#'.join(urls)
-        except Exception as e:
-            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
-                              ensure_ascii=False)
-        return _D({'list': [v]}, ensure_ascii=False)
+            did = str(ids[0] if isinstance(ids, (list, tuple)) else ids)
+        except Exception:
+            did = str(ids or '')
+        dm = SPEC.get('detail') or {}
+        q = str((SPEC.get('query') or {}).get('detail') or 'id={id}').replace('{id}', _enc(did))
+        d = self._api(str((SPEC.get('paths') or {}).get('detail') or ''), q)
+        info = d.get(dm.get('info') or 'vod_info') or {}
+        if not isinstance(info, dict):
+            info = {}
+        fmap = SPEC.get('fields') or {}
+        out = {'vod_id': did}
+        for k, cands in fmap.items():
+            v = ''
+            for c in (cands if isinstance(cands, (list, tuple)) else [cands]):
+                if info.get(c) not in (None, ''):
+                    v = info.get(c)
+                    break
+            out[k] = v if k != 'vod_content' else self._clean(v)
+        out.setdefault('vod_name', '')
+        froms, urls = [], []
+        for ln in (info.get(dm.get('lines') or 'vod_url_with_player') or []):
+            if not isinstance(ln, dict):
+                continue
+            u = str(ln.get(dm.get('url_key') or 'url') or '')
+            if not u:
+                continue
+            froms.append(str(ln.get(dm.get('name_key') or 'name') or ''))
+            urls.append(u)
+        out['vod_play_from'] = (dm.get('from_join') or '$$$').join(froms)
+        out['vod_play_url'] = (dm.get('url_join') or '$$$').join(urls)
+        return {'list': [out]}
 
-    def playerContent(self, flag, pid, vipFlags=None):
-        item = (SPEC.get('entries') or {}).get('playerContent') or {}
-        step = (item.get('steps') or [{}])[0]
+    def _sign(self, path, query, method, body):
+        """按 SPEC['sig']['order'] 逐项取原文 → 连接符拼接 → HMAC。
+
+        元素顺序必须完全照 jar 的数组顺序：换 SDK 时这一项最容易变，
+        而且错一位的结果是「签名错误」而不是「参数错误」，很难从报错看出来。
+        """
+        sg = SPEC.get('sig') or {}
+        bb = (body or '').encode('utf-8') if body else b''
+        ts = str(int(time.time()))
+        nz = _rnd(sg.get('nonce_len') or 32)
+        bsha = _sha256_hex(bb)
+        ctx = {
+            'method': str(method).upper(), 'path': str(path), 'query': str(query),
+            'body_sha': bsha, 'ts': ts, 'nonce': nz,
+            'dev': self._dev, 'sid': (self._sess or {}).get('sid') or '',
+            'ver': str(SPEC.get('app_version') or ''),
+        }
+        order = sg.get('order') or ['method', 'path', 'query', 'body_sha',
+                                    'ts', 'nonce', 'dev', 'sid', 'ver']
+        src = (sg.get('joiner') or '\n').join(str(ctx.get(k, '')) for k in order)
+        sk = (self._sess or {}).get('sk') or b''
+        # 头名走 SPEC['sig']['heads_map']：同形态不同 SDK 的头名不一样，
+        # 写死 X-Sign/X-Timestamp 就只能在源站对上。缺项退回同型默认名。
+        hm = sg.get('heads_map') or {}
+        return {hm.get('sign') or 'X-Sign': _hm_hex(sk, src.encode('utf-8'), sg.get('alg') or 'sha256'),
+                hm.get('ts') or 'X-Timestamp': ts,
+                hm.get('nonce') or 'X-Nonce': nz,
+                hm.get('body_sha') or 'X-Body-Sha256': bsha}
+
+    def searchContent(self, key, quick=False, pg='1'):
         try:
-            if item.get('flag') == 'base64_qs':
-                qs = b64d(flag).decode('utf-8', 'ignore')
-                params = dict(urllib.parse.parse_qsl(qs))
-                if 'vod_d_id' in params and 'vod_id' not in params:
-                    params['vod_id'] = params.pop('vod_d_id')
+            p = int(str(pg).strip() or 1) if str(pg).strip().isdigit() else 1
+            q = str((SPEC.get('query') or {}).get('search') or 'page={pg}&wd={wd}')
+            q = q.replace('{pg}', str(max(1, p))).replace('{wd}', _enc(str(key or '')))
+            rs = SPEC.get('resp') or {}
+            d = self._api(str((SPEC.get('paths') or {}).get('search') or ''), q)
+            lst = self._rows(d.get(rs.get('search_key') or 'hits') or [])
+            pc = _dig(d, rs.get('total') or 'pagination.total_pages')
+            try:
+                pc = int(pc or 0)
+            except Exception:
+                pc = 0
+            if pc <= 0:
+                pc = max(1, p + (1 if lst else 0))
+            return {'list': lst, 'page': max(1, p), 'pagecount': pc,
+                    'limit': int(rs.get('page_size') or 20), 'total': pc * 20}
+        except Exception:
+            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0}
+
+    @staticmethod
+    def _rq():
+        """请求库惰性获取：模块加载期 import 第三方模块会让壳渲染节目前就崩。"""
+        try:
+            import requests as _x
+            return _x
+        except Exception:
+            return None
+
+    @staticmethod
+    def _ticket(tk, host):
+        """ticket 两段：段0 是 base64(JSON)（含 data.url / data.parse_api），段1 是签名。"""
+        txt = str(tk or '')
+        seg = txt.split('.')[0] if txt else ''
+        if not seg:
+            return '', ''
+        pad = '=' * ((4 - len(seg) % 4) % 4)
+        try:
+            j = json.loads(base64.b64decode(seg + pad).decode('utf-8', 'ignore'))
+        except Exception:
+            return '', ''
+        dd = j.get('data') if isinstance(j, dict) else None
+        if not isinstance(dd, dict):
+            return '', ''
+        url = str(dd.get('url') or '')
+        # jar 实际生效的是 replace("\x02","")：站方在 parse_api 里插 \x02 当转义标记，
+        # 客户端只负责删掉它。jar 里紧跟的 replace("\x026","&") 在删完 \x02 之后
+        # 永远匹配不到，是死代码——照抄它会退化成「把所有 6 换成 &」，反而破坏 URL。
+        # 标记字符放 SPEC['play']['api_strip']，换族可覆盖，缺省 \x02。
+        pl = SPEC.get('play') or {}
+        api = str(dd.get('parse_api') or '')
+        for ch in (pl.get('api_strip') or ['\u0002']):
+            if ch:
+                api = api.replace(ch, '')
+        if '{md5}' in api:
+            # jar 里 {md5} 是「按传入串算 md5 再替换」，换站可能用到，先支持占位
+            api = api.replace('{md5}', _md5_hex(url))
+        if api.startswith('/'):
+            api = str(host or '').rstrip('/') + api
+        return url, api
+
+    def playerContent(self, flag, did, vipFlags=None):
+        """播放：pid 是 tk: 令牌时换链；本身就是 m3u8/mp4 时直接给。"""
+        import re as _re
+        txt = str(did or '').strip()
+        ua = SPEC.get('ua') or 'okhttp/4.12.0'
+        if _re.match(r'(?i)^https?://.*(\.m3u8|\.mp4)', txt):
+            return {'parse': 0, 'url': txt, 'header': {'User-Agent': ua}}
+        tok = txt
+        if '|' not in tok:
+            i = tok.rfind('$')
+            if i >= 0:
+                tok = tok[i + 1:]
+        pl = SPEC.get('play') or {}
+        if not tok:
+            return {'parse': 1, 'url': txt, 'header': {'User-Agent': ua}}
+        body = json.dumps({pl.get('token_key') or 'token': tok}, separators=(',', ':'))
+        d = self._api(str((SPEC.get('paths') or {}).get('ticket') or ''), '', 'POST', body)
+        url, api = self._ticket(d.get('ticket') or d.get('url') or '', self._host)
+        # 换出来的不一定都是直链：同一 SDK 下有的线路回 zijian_ 这类编码串，
+        # 得交给解析站二次解。判据只看形态（是不是 http(s) 直链），不认前缀——
+        # 按前缀写死的话，服务端换个前缀这套逻辑就又废了。
+        if url and _re.match(r'(?i)^https?://', url):
+            return {'parse': 0, 'url': url, 'header': {'User-Agent': ua}}
+        # 换出来的可能只是编码串（如 zijian_xxx），得交给解析接口二次解。
+        # 这一步必须在源里自己做 GET：壳拿到 parse=1 会用自己的嗅探器去开这个地址，
+        # 而这类 /api/?key=..&url=<编码串> 返回的是 JSON，嗅探器打不开，
+        # 界面表现就是「这条线路点进去不出画面」。jar 里同样是自己 GET 再取 http 直链。
+        # 候选顺序照 jar：{md5} 占位时 md5(url) 与 urlencode(url) 各试一次；
+        # 没有占位就直接 api+urlencode(url)；最多试 resolve_tries（缺省 2）次。
+        if url and api and pl.get('resolve', 1):
+            _c = []
+            if '{md5}' in api:
+                _c.append(api.replace('{md5}', _md5_hex(url)))
+                _c.append(api.replace('{md5}', _enc(url)))
             else:
-                params = self._fill(item.get('body'),
-                                    {'id': pid, 'flag': flag}) or {'flag': flag, 'id': pid}
-            d = self._req(step.get('path') or '', params, step.get('method') or '')
-            url = jget(d, item.get('url') or '$.url') or ''
-        except Exception as e:
-            return _D({'parse': 1, 'url': '', 'msg': '%s: %s'
-                               % (type(e).__name__, e)}, ensure_ascii=False)
-        out = {'parse': 0, 'playUrl': '', 'url': url}
-        if item.get('header'):
-            out['header'] = json.dumps(item['header'], ensure_ascii=False)
-        return _D(out, ensure_ascii=False)
+                _c.append(api + _enc(url))
+            for _u in _c[:int(pl.get('resolve_tries') or 2)]:
+                try:
+                    _st, _t = self._raw(_u, 'GET', None, {'User-Agent': ua}, 12)
+                except Exception:
+                    continue
+                _t = (_t or '').strip()
+                if not _t:
+                    continue
+                if _t.startswith('http'):
+                    return {'parse': 0, 'url': _t.split('\n')[0].strip(),
+                            'header': {'User-Agent': ua}}
+                try:
+                    _j = json.loads(_t)
+                except Exception:
+                    continue
+                if not isinstance(_j, dict):
+                    continue
+                _direct = str(_j.get('url') or '')
+                if not _direct:
+                    _dd = _j.get('data')
+                    if isinstance(_dd, dict):
+                        _direct = str(_dd.get('url') or '')
+                if _direct.startswith('http'):
+                    return {'parse': 0, 'url': _direct, 'header': {'User-Agent': ua}}
+        if url and api:
+            return {'parse': 1, 'url': api + _enc(url), 'header': {'User-Agent': ua}}
+        if api:
+            return {'parse': 1, 'url': api + _enc(tok), 'header': {'User-Agent': ua}}
+        return {'parse': 1, 'url': txt, 'header': {'User-Agent': ua}}
+
