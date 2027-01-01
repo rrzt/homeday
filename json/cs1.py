@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.21）
+"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.22）
 
 形态        A5：AES 信封 + 登录态 + 自定义 JSON 动作
 来源 jar    666.jar
@@ -48,7 +48,7 @@ SPEC = {'kind': 'aescbc',
  'source': {'name': 'MiaokanXSJ',
             'class': 'Lcom/github/catvod/spider/MiaokanXSJ;',
             'jar': '666.jar',
-            'ver': '0.25.21'},
+            'ver': '0.25.22'},
  'host': 'http://mksp1080.top:1688/api.php/getappapi.index/',
  'aes': {'key': 'c60d88b2eep53za8', 'iv': 'key', 'mode': 'cbc', 'pad': 'pkcs7'},
  'wrap': 'data',
@@ -729,7 +729,7 @@ SPEC = {'kind': 'aescbc',
  'iface': {'web': ''}}
 
 NAME = 'MiaokanXSJ'
-VERSION = '0.25.21'
+VERSION = '0.25.22'
 
 
 
@@ -1744,16 +1744,22 @@ class Spider(object):
         """报文里的登录态失效信号（各家措辞不同，按语义词认）。"""
         return bool(re.search(r'无权|登录|授权|过期|token|请先', _s(msg), re.I))
 
-    def _call(self, action, params=None, tok=False, timeout=8):
+    def _call(self, action, params=None, tok=False, timeout=8, retry=True):
         """一次动作：POST → 解外壳。返回 {'obj','msg','raw'}。
 
         认证失效自动重登一次再试 —— 这是这类站的通病：令牌 30 分钟就过期，
         而壳在整个会话里只实例化一次 Spider。
+
+        空回包再试一次（retry）：这个站的连接是成片断的，同一秒里 init 好、下一秒
+        直接 reset。详情响应是 1MB 级，失败一次就是「点进去 0 条」，重试一次比让
+        用户再点一遍划算。播放侧自己限时 1.2 秒，那里传 retry=False，别叠加。
         """
         out = {'obj': None, 'msg': '', 'raw': ''}
         if not action:
             return out
         txt = self._post(action, params, tok, timeout)
+        if not txt and retry:
+            txt = self._post(action, params, tok, timeout)
         out['raw'] = txt
         if not txt:
             return out
@@ -2231,7 +2237,7 @@ class Spider(object):
         pr[(SPEC.get('parse_params') or {}).get('key') or 'parse_api'] = p
         pr[(SPEC.get('parse_params') or {}).get('url') or 'url'] = enc
         pr['token'] = _s(t)
-        r = self._call(act, pr, tok=True, timeout=1.2)
+        r = self._call(act, pr, tok=True, timeout=1.2, retry=False)
         obj = r.get('obj')
         if isinstance(obj, dict):
             for holder in (obj, obj.get('json') if isinstance(obj.get('json'), str) else None):
