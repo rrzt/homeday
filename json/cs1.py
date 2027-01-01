@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""XiaoBai4K  ——  tvtool 解析 JAR 还原器生成（0.25.16）
+"""MiNOXSJ  ——  tvtool 解析 JAR 还原器生成（0.25.9）
 
 来源：666.jar  Lcom/github/catvod/spider/MiNOXSJ;
 站点类型：会话派生 + 头签名 + GCM 报文（ecdhgcm）
@@ -33,12 +33,12 @@ import base64
 import json
 import time
 
-NAME = 'XiaoBai4K'
-VERSION = '0.25.16'
+NAME = 'MiNOXSJ'
+VERSION = '0.25.9'
 
 SPEC = {'kind': 'ecdhgcm',
  'style': 'ecdhgcm',
- 'name': 'XiaoBai4K',
+ 'name': 'MiNOXSJ',
  'jar': '666.jar',
  'klass': 'Lcom/github/catvod/spider/MiNOXSJ;',
  'host': 'http://43.248.128.122:578',
