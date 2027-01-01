@@ -9,7 +9,7 @@
 怎么改：
     协议全部在下面的 SPEC 里，路径 / 字段 / 常量都直接改字符串；
     Spider 是通用解释器，不要动。改完先跑 python -c "import 本文件" 看有没有语法错。
-生成时间 2027-01-01 12:05
+生成时间 2027-01-01 12:16
 """
 
 # ====================================================================
@@ -18,18 +18,16 @@
 # -*- coding: utf-8 -*-
 import base64
 import hashlib
-import hmac
 import json
 import random
 import re
-import ssl
 import time
-import urllib.error
-import urllib.parse
-import uuid
-# 注意：urllib.request 不在这里导。影视仓/TVBox 的受限运行时不一定提供这个子模块，
-# 顶层导入会让整个源在加载期就 ModuleNotFoundError、连 class Spider 都建不起来
-# （表现为「栏目一片空白」）。统一在真正发请求的函数里惰性导入，见 http() / head_ok()。
+# ── 顶层依赖刻意压到最小 ────────────────────────────────────────────────
+# 影视仓/TVBox 的 Python 运行时是精简过的，不一定提供 urllib.request / urllib.parse /
+# urllib.error / ssl / hmac / uuid。这些东西只要在顶层 import，产物就会在「加载期」
+# 直接 ModuleNotFoundError，连 class Spider 都建不起来 —— 界面表现就是栏目一片空白、
+# 一个分类都不显示，而且看不到任何错误（因为还没进到 homeContent）。
+# 所以：只在真正用到它们的函数内部惰性导入。见 crypto 段 / http() / head_ok()。
 
 UA = 'okhttp/3.12.0'
 _ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
@@ -82,11 +80,13 @@ def sha1_hex_up(s):
 
 
 def hmac_sha1_b64(key, msg):
+    import hmac   # 惰性导入：壳里不保证有 hmac，放顶层会让源加载崩
     return base64.b64encode(
         hmac.new(_tob(key), _tob(msg), hashlib.sha1).digest()).decode()
 
 
 def hmac_sha1_hex(key, msg):
+    import hmac   # 惰性导入：同上
     return hmac.new(_tob(key), _tob(msg), hashlib.sha1).hexdigest()
 
 
@@ -424,7 +424,12 @@ def unwrap_obj(priv_b64, obj):
 # ------------------------------------------------------------------ HTTP
 
 def http(url, method='POST', data=None, headers=None, timeout=12, ua=None, tries=2):
-    import urllib.request   # 惰性导入：见文件头说明
+    # 惰性导入：见文件头说明（壳里不一定有 urllib.request / urllib.parse /
+    # urllib.error / ssl，放顶层会让整个源在加载期就崩）
+    import ssl
+    import urllib.error
+    import urllib.parse
+    import urllib.request
     method = (method or 'POST').upper()
     body = None
     if method == 'POST':
@@ -502,7 +507,10 @@ def jlist(obj, path):
 # ------------------------------------------------------------------ 站点
 
 def head_ok(url, timeout=5):
-    import urllib.request   # 惰性导入：见文件头说明
+    # 惰性导入：见文件头说明
+    import ssl
+    import urllib.error
+    import urllib.request
     try:
         rq = urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA})
         r = urllib.request.urlopen(rq, timeout=timeout,
