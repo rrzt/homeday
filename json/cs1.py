@@ -1,553 +1,934 @@
 # -*- coding: utf-8 -*-
-"""FourkmpXSJ  ——  tvtool 解析 JAR 还原器生成（0.25.18）
+"""WeiLai4K（csp_Lcom/github/catvod/spider/WeiLai4K;）—— 由 jarscan 自动生成
 
-来源：666.jar  Lcom/github/catvod/spider/FourkmpXSJ;
-站点类型：HTML 正则爬虫（服务端渲染列表，正则抠字段；无 JSON 接口）
-站点主域：https://4k-av.com
+    来源      spider-20261117c.jar#classes.dex
+    族        form-plain
+    置信度    paths 100% / fields 90% / crypto 0% / classes 100% / filters 0% / map 80%
+    待核      没找到 RSA 公钥：如果源要发加密包，得手工补；没找到 RSA 私钥：回包若是加密的，解不开；没读到筛选 JSON，筛选项为空；playerContent 有 5 个请求，字段归属按路径归段，需人核一次；searchContent 的出参字段没切到，先沿用 homeVideoContent 的字段名
 
-栏目 2 个：电视剧、电影
-列表：第 1 页 /{id}/，翻页 {id}/page-{p}.html
-切块：<div class="NTMitem
-搜索：/s?u={q}
-播放：详情页直取 m3u8 → parse=0
-
-这份产物里没有任何站点专用的代码：切块分隔符、字段正则、分页模板、搜索模板全部是 SPEC 里的数据（由 dex 给主域 + 实网推导得出）。换一个同形态的站只改 SPEC，
-不用改代码；改错了也只影响数据，不会把方法写坏。
+怎么改：
+    协议全部在下面的 SPEC 里，路径 / 字段 / 常量都直接改字符串；
+    Spider 是通用解释器，不要动。改完先跑 python -c "import 本文件" 看有没有语法错。
+生成时间 2027-01-01 21:30
 """
 
+# ====================================================================
+# 运行时（AES / RSA / hex / http / jsonpath，纯标准库）
+# ====================================================================
+# -*- coding: utf-8 -*-
+import base64
 import hashlib
 import json
 import random
 import re
 import time
+# ── 顶层依赖刻意压到最小 ────────────────────────────────────────────────
+# 影视仓/TVBox 的 Python 运行时是精简过的，不一定提供 urllib.request / urllib.parse /
+# urllib.error / ssl / hmac / uuid。这些东西只要在顶层 import，产物就会在「加载期」
+# 直接 ModuleNotFoundError，连 class Spider 都建不起来 —— 界面表现就是栏目一片空白、
+# 一个分类都不显示，而且看不到任何错误（因为还没进到 homeContent）。
+# 所以：只在真正用到它们的函数内部惰性导入。见 crypto 段 / http() / head_ok()。
 
-try:
-    import requests as _RQ
-except Exception:
-    _RQ = None
-
-SPEC = {'kind': 'html',
- 'codec': 'html',
- 'hosts': ['https://4k-av.com'],
- 'headers': {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                           '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-             'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not-A.Brand";v="24"',
-             'Sec-Ch-Ua-Mobile': '?0',
-             'Sec-Ch-Ua-Platform': '"Windows"',
-             'Sec-Fetch-Dest': 'document',
-             'Sec-Fetch-Mode': 'navigate',
-             'Sec-Fetch-Site': 'same-origin',
-             'Sec-Fetch-User': '?1',
-             'Upgrade-Insecure-Requests': '1',
-             'Connection': 'keep-alive',
-             'Referer': 'https://4k-av.com/'},
- 'channels': {'items': [['tv', '电视剧'], ['movie', '电影']]},
- 'list': {'p1': '/{id}/', 'paged': '{id}/page-{p}.html', 'from': 'infer'},
- 'search': {'path': '/s?u={q}', 'from': 'form'},
- 'item': {'id': 'href="([^"]+)"',
-          'name': '<h2[^>]*>(.*?)</h2>',
-          'pic': '<img[^>]*\\bsrc="([^"]+)"',
-          'remarks': '<label[^>]*>([^<]{2,24})</label>',
-          'year': '<label[^>]*title="[^"]*年[^"]*"[^>]*>((?:19|20)\\d{2})</label>',
-          'split': '<div class="NTMitem'},
- 'detail': {'name': ['<h1[^>]*>(.*?)</h1>',
-                     '<[^>]*class="[^"]*(?:MainTitle|title)[^"]*"[^>]*title="([^"]{2,60})"',
-                     '<title>([^<]{2,80})</title>'],
-            'pic': ['id="[^"]*poster[^"]*".{0,400}?<img[^>]*\\bsrc="([^"]+)"',
-                    '<img[^>]*\\bsrc="([^"]+)"'],
-            'content': ['name="description"[^>]*content="([^"]{10,400})"',
-                        'class="[^"]*(?:cnline|desc|intro|summary)[^"]*"[^>]*>(.{10,600}?)</(?:p|div)>'],
-            'year': ['(?:年份|年\\s*代|year)\\s*[：:]\\s*</?[^>]{0,20}>?\\s*([^<\\n]{1,30})'],
-            'area': [],
-            'type': [],
-            'eps': '<a\\b[^>]{0,500}>[\\s\\S]{0,1500}?</a>',
-            'eps_block': '<(ul|ol|div)[^>]*\\bid="[^"]*(?:rtlist|playlist|episode|eps|series|jilist)[^"]*"[^>]*>([\\s\\S]*?)</\\1>',
-            'eps_label': '第(\\d+)集',
-            'play': ['<source[^>]*\\bsrc="([^"]+)"',
-                     '(https?://[^\\s"\\\']+\\.(?:m3u8|mp4|flv)[^\\s"\\\']*)'],
-            'eps_item': '<li\\b[^>]*>([\\s\\S]*?)</li>',
-            'eps_href': 'href="([^"]{1,300})"',
-            'eps_title': 'title="([^"]{0,80})"'},
- 'paging': {'maxpat': '(?:page|p|pg)[-_/=]?(\\d{1,4})', 'fallback': 17, 'trust_first': True},
- 'play': {'mode': 'direct'},
- 'todo': [],
- 'source': {'name': 'FourkmpXSJ',
-            'jar': '666.jar',
-            'version': '0.25.18',
-            'class': 'Lcom/github/catvod/spider/FourkmpXSJ;'},
- 'schema': 'tvtool.rev.spec/1',
- 'iface': {'web': ''}}
-
-NAME = 'FourkmpXSJ'
-VERSION = '0.25.18'
+UA = 'okhttp/3.12.0'
+_ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 
 
+# ------------------------------------------------------------------ 编码
 
-# ---------------------------------------------------------------- HTML 工具
-HOST = ((SPEC.get('hosts') or [''])[0] or '').rstrip('/')
-
-_SAFE = frozenset(b'0123456789abcdefghijklmnopqrstuvwxyz'
-                  b'ABCDEFGHIJKLMNOPQRSTUVWXYZ-_.~')
-_ENT = (('&nbsp;', ' '), ('&amp;', '&'), ('&quot;', '"'), ('&#39;', "'"),
-        ('&lt;', '<'), ('&gt;', '>'), ('&#183;', '\u00b7'), ('&mdash;', '\u2014'),
-        ('&hellip;', '\u2026'))
-_RXC = {}
+def b64e(data):
+    # Android 的 Base64.DEFAULT 带换行，NO_WRAP 不带；这里默认不带换行
+    return base64.b64encode(_tob(data)).decode()
 
 
-def _rx(pat):
-    """编译缓存。正则写错不能让整个方法炸掉，返回 None 由调用方兜。"""
-    if pat in _RXC:
-        return _RXC[pat]
-    try:
-        c = re.compile(pat, re.S)
-    except Exception:
-        c = None
-    _RXC[pat] = c
-    return c
+def b64e_nowrap(data):
+    return b64e(data)
 
 
-def _q(s):
-    """URL 编码。手写而不用 urllib.parse，避免顶层 import 风险。
-    必须按 ASCII 字节判白名单：str.isalnum() 对中文也返 True，
-    用它把握索词原样塞进 URL，站点直接 403（Fourkmp 实测）。"""
-    return ''.join(chr(b) if b in _SAFE else '%%%02X' % b
-                   for b in str(s or '').encode('utf-8'))
+def b64d(s):
+    s = str(s or '').strip().replace('\n', '').replace('\r', '')
+    pad = '=' * (-len(s) % 4)
+    return base64.b64decode(s + pad)
 
 
-def _txt(s):
-    """去标签 + 还原实体 + 收空白。"""
-    s = re.sub(r'<[^>]+>', '', str(s or ''))
-    for a, b in _ENT:
-        s = s.replace(a, b)
-    return re.sub(r'\s+', ' ', s).strip()
+def _tob(x):
+    if isinstance(x, bytes):
+        return x
+    if isinstance(x, bytearray):
+        return bytes(x)
+    return str(x).encode('utf-8')
 
 
-def _abs(u):
-    """相对链接补全。// 开头按 https，/ 开头挂主域，其余当相对路径。"""
-    u = str(u or '').strip().replace('&amp;', '&')
-    if not u or u.startswith('data:') or u.startswith('javascript:'):
-        return ''
-    if u.startswith('http'):
-        return u
-    if u.startswith('//'):
-        return 'https:' + u
-    if not u.startswith('/'):
-        u = '/' + u.lstrip('./')
-    return HOST + u
+def hex_up(data):
+    # Gz360 的 b([B)：字母表就是 0123456789ABCDEF，等价于大写十六进制
+    return _tob(data).hex().upper()
 
 
-def _blk(html):
-    """按 SPEC 里的分隔符切条目块。切到下一个块为止，不截到第一个 </div>——
-    截 div 会把块内嵌套层里的 img 一起截掉，封面恒空（Fourkmp 实测）。"""
-    pre = str((SPEC.get('item') or {}).get('split') or '')
-    if not pre or not html:
-        return []
-    try:
-        return re.split(re.escape(pre), html)[1:]
-    except Exception:
-        return []
+def hex_lo(data):
+    return _tob(data).hex()
 
 
-def _f1(html, pat):
-    """取第一个捕获组并清洗。pat 可以是单条，也可以是一串候选。"""
-    if not pat:
-        return ''
-    cands = pat if isinstance(pat, (list, tuple)) else [pat]
-    for p in cands:
-        c = _rx(p)
-        if c is None:
-            continue
-        m = c.search(html or '')
-        if not m:
-            continue
-        v = _txt(m.group(1) if m.groups() else m.group(0))
-        if v:
-            return v
-    return ''
+def md5_hex(s):
+    return hashlib.md5(_tob(s)).hexdigest()
 
 
-def _rows(html):
-    """块 → 条目 dict 列表。字段全按 SPEC['item'] 的正则取，缺项留空。"""
-    it = SPEC.get('item') or {}
-    out = []
-    for seg in _blk(html):
-        vid = _f1(seg, it.get('id'))
-        if not vid:
-            continue
-        nm = _f1(seg, it.get('name'))
-        if not nm:
-            continue
-        out.append({
-            'vod_id': vid,
-            'vod_name': nm,
-            'vod_pic': _abs(_f1(seg, it.get('pic'))),
-            'vod_remarks': _f1(seg, it.get('remarks')),
-            'vod_year': _f1(seg, it.get('year')),
-            'vod_content': '',
-        })
+def sha1_hex(s):
+    return hashlib.sha1(_tob(s)).hexdigest()
+
+
+def sha1_hex_up(s):
+    return hashlib.sha1(_tob(s)).hexdigest().upper()
+
+
+def hmac_sha1_b64(key, msg):
+    import hmac   # 惰性导入：壳里不保证有 hmac，放顶层会让源加载崩
+    return base64.b64encode(
+        hmac.new(_tob(key), _tob(msg), hashlib.sha1).digest()).decode()
+
+
+def hmac_sha1_hex(key, msg):
+    import hmac   # 惰性导入：同上
+    return hmac.new(_tob(key), _tob(msg), hashlib.sha1).hexdigest()
+
+
+def randstr(n, alphabet=_ALNUM):
+    return ''.join(random.choice(alphabet) for _ in range(n or 16))
+
+
+def int32(n):
+    # Java 的 DataOutputStream 风格：4 字节大端
+    n = int(n) & 0xffffffff
+    return bytes([(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255])
+
+
+def jhash(s):
+    # Java String.hashCode()，签名里常拿它的 int 值当盐
+    h = 0
+    for ch in str(s or ''):
+        h = (31 * h + ord(ch)) & 0xffffffff
+    if h >= 0x80000000:
+        h -= 0x100000000
+    return h
+
+
+# ------------------------------------------------------------------ AES
+
+_SBOX = bytes.fromhex(
+    '637c777bf26b6fc53001672bfed7ab76'
+    'ca82c97dfa5947f0add4a2af9ca472c0'
+    'b7fd9326363ff7cc34a5e5f171d83115'
+    '04c723c31896059a071280e2eb27b275'
+    '09832c1a1b6e5aa0523bd6b329e32f84'
+    '53d100ed20fcb15b6acbbe394a4c58cf'
+    'd0efaafb434d338545f9027f503c9fa8'
+    '51a3408f929d38f5bcb6da2110fff3d2'
+    'cd0c13ec5f974417c4a77e3d645d1973'
+    '60814fdc222a908846eeb814de5e0bdb'
+    'e0323a0a4906245cc2d3ac629195e479'
+    'e7c8376d8dd54ea96c56f4ea657aae08'
+    'ba78252e1ca6b4c6e8dd741f4bbd8b8a'
+    '703eb5664803f60e613557b986c11d9e'
+    'e1f8981169d98e949b1e87e9ce5528df'
+    '8ca1890dbfe6426841992d0fb054bb16')
+_INV = [0] * 256
+for _i, _v in enumerate(_SBOX):
+    _INV[_v] = _i
+_INV = bytes(_INV)
+
+
+def _xtime(a):
+    a <<= 1
+    if a & 0x100:
+        a = (a ^ 0x1b) & 0xff
+    return a
+
+
+def _mul(a, b):
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        a = _xtime(a)
+        b >>= 1
+    return r
+
+
+def _expand(key):
+    nk = len(key) // 4
+    if nk not in (4, 6, 8):
+        raise ValueError('AES key 必须是 16/24/32 字节，实际 %d' % len(key))
+    nr = nk + 6
+    w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
+    rcon = 1
+    for i in range(nk, 4 * (nr + 1)):
+        t = list(w[i - 1])
+        if i % nk == 0:
+            t = t[1:] + t[:1]
+            t = [_SBOX[x] for x in t]
+            t[0] ^= rcon
+            rcon = _xtime(rcon)
+        elif nk > 6 and i % nk == 4:
+            t = [_SBOX[x] for x in t]
+        w.append([w[i - nk][j] ^ t[j] for j in range(4)])
+    return w, nr
+
+
+def _ark(s, w, r):
+    for c in range(4):
+        for j in range(4):
+            s[4 * c + j] ^= w[r * 4 + c][j]
+
+
+def _shift(s):
+    t = list(s)
+    for r in range(1, 4):
+        for c in range(4):
+            s[4 * c + r] = t[4 * ((c + r) % 4) + r]
+
+
+def _shift_inv(s):
+    t = list(s)
+    for r in range(1, 4):
+        for c in range(4):
+            s[4 * ((c + r) % 4) + r] = t[4 * c + r]
+
+
+def _mix(s):
+    for c in range(4):
+        a = s[4 * c:4 * c + 4]
+        s[4 * c + 0] = _mul(a[0], 2) ^ _mul(a[1], 3) ^ a[2] ^ a[3]
+        s[4 * c + 1] = a[0] ^ _mul(a[1], 2) ^ _mul(a[2], 3) ^ a[3]
+        s[4 * c + 2] = a[0] ^ a[1] ^ _mul(a[2], 2) ^ _mul(a[3], 3)
+        s[4 * c + 3] = _mul(a[0], 3) ^ a[1] ^ a[2] ^ _mul(a[3], 2)
+
+
+def _mix_inv(s):
+    for c in range(4):
+        a = s[4 * c:4 * c + 4]
+        s[4 * c + 0] = _mul(a[0], 14) ^ _mul(a[1], 11) ^ _mul(a[2], 13) ^ _mul(a[3], 9)
+        s[4 * c + 1] = _mul(a[0], 9) ^ _mul(a[1], 14) ^ _mul(a[2], 11) ^ _mul(a[3], 13)
+        s[4 * c + 2] = _mul(a[0], 13) ^ _mul(a[1], 9) ^ _mul(a[2], 14) ^ _mul(a[3], 11)
+        s[4 * c + 3] = _mul(a[0], 11) ^ _mul(a[1], 13) ^ _mul(a[2], 9) ^ _mul(a[3], 14)
+
+
+def _enc_block(w, nr, blk):
+    s = list(blk)
+    _ark(s, w, 0)
+    for r in range(1, nr):
+        s = [_SBOX[x] for x in s]
+        _shift(s)
+        _mix(s)
+        _ark(s, w, r)
+    s = [_SBOX[x] for x in s]
+    _shift(s)
+    _ark(s, w, nr)
+    return bytes(s)
+
+
+def _dec_block(w, nr, blk):
+    s = list(blk)
+    _ark(s, w, nr)
+    for r in range(nr - 1, 0, -1):
+        _shift_inv(s)
+        s = [_INV[x] for x in s]
+        _ark(s, w, r)
+        _mix_inv(s)
+    _shift_inv(s)
+    s = [_INV[x] for x in s]
+    _ark(s, w, 0)
+    return bytes(s)
+
+
+def _pkcs7(data):
+    n = 16 - (len(data) % 16)
+    return data + bytes([n]) * n
+
+
+def aes_cbc_enc(key, iv, data):
+    key, iv, data = _tob(key), _tob(iv), _tob(data)
+    if len(iv) != 16:
+        raise ValueError('IV 必须 16 字节，实际 %d' % len(iv))
+    w, nr = _expand(key)
+    data = _pkcs7(data)
+    out = bytearray()
+    prev = iv
+    for i in range(0, len(data), 16):
+        blk = bytes(x ^ y for x, y in zip(data[i:i + 16], prev))
+        prev = _enc_block(w, nr, blk)
+        out += prev
+    return bytes(out)
+
+
+def aes_cbc_dec(key, iv, data):
+    key, iv, data = _tob(key), _tob(iv), _tob(data)
+    if len(data) % 16:
+        raise ValueError('密文长度不是 16 的倍数（%d）' % len(data))
+    w, nr = _expand(key)
+    out = bytearray()
+    prev = iv
+    for i in range(0, len(data), 16):
+        blk = data[i:i + 16]
+        plain = _dec_block(w, nr, blk)
+        out += bytes(x ^ y for x, y in zip(plain, prev))
+        prev = blk
+    if out and 1 <= out[-1] <= 16:
+        out = out[:-out[-1]]
+    return bytes(out)
+
+
+# ------------------------------------------------------------------ RSA
+
+def _der_ints(der, out=None):
+    # 递归抠出所有 INTEGER，够取 n/e/d 用了，不引入 asn1 库
+    if out is None:
+        out = []
+    i = 0
+    while i < len(der):
+        tag = der[i]
+        i += 1
+        if i >= len(der):
+            break
+        ln = der[i]
+        i += 1
+        if ln & 0x80:
+            n = ln & 0x7f
+            ln = int.from_bytes(der[i:i + n], 'big')
+            i += n
+        body = der[i:i + ln]
+        i += ln
+        if tag == 0x02:
+            out.append(int.from_bytes(body, 'big'))
+        elif tag in (0x30, 0x31, 0xa0, 0x03, 0x04):
+            if tag == 0x03 and body[:1] == b'\x00':
+                body = body[1:]
+            _der_ints(body, out)
     return out
 
 
-def _maxpage(html):
-    """本页页码链接里的最大页码。p1 报的数才是真页数，中途页会缩水。"""
-    pg = SPEC.get('paging') or {}
-    pat = pg.get('maxpat') or r'(?:page|p|pg)[-_/=]?(\d{1,4})'
-    c = _rx(pat)
-    if c is None:
-        return 0
-    best = 0
-    for m in re.finditer(r'href="([^"]{1,200})"', html or ''):
-        u = m.group(1)
-        g = c.search(u)
-        if not g:
-            continue
-        # 前面紧挨字母的不算分页页码（'...ep01' 里的 'p01' 会被误认成第 1 页）
-        if g.start() > 0 and u[g.start() - 1].isalnum():
-            continue
+def _rsa_pub(pem_b64):
+    der = b64d(pem_b64)
+    ints =[x for x in _der_ints(der) if x > 1]
+    if not ints:
+        raise ValueError('公钥里没有 INTEGER')
+    n = max(ints)
+    e = [x for x in ints if x != n and x < (1 << 32)]
+    e = e[0] if e else 65537
+    return n, e
+
+
+def _rsa_priv(pem_b64):
+    der = b64d(pem_b64)
+    ints = _der_ints(der)
+    big = [x for x in ints if x > (1 << 255)]
+    if len(big) >= 2:
+        # PKCS#8 顺序是 n,e,d,p,q...；取最大的当 n，剩下的大数第一个当 d
+        n = max(big)
+        d = [x for x in big if x != n][0]
+        for x in big:
+            if x != n and x.bit_length() == n.bit_length():
+                d = x
+                break
+        return n, d
+    if len(ints) >= 3:
+        return ints[1], ints[2]
+    raise ValueError('私钥解析失败')
+
+
+def rsa_enc_b64(pub_b64, data):
+    n, e = _rsa_pub(pub_b64)
+    k = (n.bit_length() + 7) // 8
+    msg = _tob(data)
+    if len(msg) > k - 11:
+        raise ValueError('待加密内容过长：%d > %d' % (len(msg), k - 11))
+    ps = bytes(random.randint(1, 255) for _ in range(k - 3 - len(msg)))
+    eb = b'\x00\x02' + ps + b'\x00' + msg
+    return base64.b64encode(pow(int.from_bytes(eb, 'big'), e, n).to_bytes(k, 'big')).decode()
+
+
+def rsa_dec(pub_b64, data):
+    n, d = _rsa_priv(pub_b64)
+    k = (n.bit_length() + 7) // 8
+    raw = pow(int.from_bytes(b64d(data), 'big'), d, n).to_bytes(k, 'big')
+    if raw[:2] != b'\x00\x02':
+        return raw
+    idx = raw.find(b'\x00', 2)
+    return raw[idx + 1:]
+
+
+def rsa_dec_str(pub_b64, data):
+    return rsa_dec(pub_b64, data).decode('utf-8', 'ignore')
+
+
+def hexish(s):
+    # 344 个字母是全大写十六进制（172 字节，正好是 1024 位 RSA 块），
+    # 但同样是合法 base64 字符，必须先判 hex，否则会解出一堆乱码
+    s = str(s or '')
+    if len(s) < 2 or len(s) % 2:
+        return False
+    return all(c in '0123456789abcdefABCDEF' for c in s)
+
+
+def raw_any(s):
+    return bytes.fromhex(s) if hexish(s) else b64d(s)
+
+
+def rsa_dec_raw(pem_b64, raw):
+    n, d = _rsa_priv(pem_b64)
+    k = (n.bit_length() + 7) // 8
+    return pow(int.from_bytes(raw, 'big'), d, n).to_bytes(k, 'big')
+
+
+def _unpad00(blk):
+    if blk[:2] == b'\x00\x02':
+        return blk[blk.find(b'\x00', 2) + 1:]
+    return blk
+
+
+def _maybe_hex(s):
+    s = str(s or '')
+    return bytes.fromhex(s) if hexish(s) else s.encode()
+
+
+def unwrap_obj(priv_b64, obj):
+    # 回包是 {code, msg, data:{response_key, keys}}，两种角色都试：
+    #   ① keys = base64 的 RSA 密文（里面 {"key","iv"}），response_key = hex 密文
+    #      ← 现行服务端是这个；key/iv 是 16 个可见字符，直接当 ASCII 用
+    #   ② response_key = RSA 密文，keys = base64 密文 ← jar 里 f() 的老写法
+    data = obj.get('data') if isinstance(obj, dict) else None
+    if not isinstance(data, dict):
+        return data
+    rk, ks = data.get('response_key'), data.get('keys')
+    if not rk or not ks:
+        return data
+    err = []
+    for wrap, ct in ((ks, rk), (rk, ks)):
         try:
-            n = int(g.group(1))
-        except Exception:
+            j = json.loads(_unpad00(rsa_dec_raw(priv_b64, raw_any(wrap))).decode('utf-8', 'ignore'))
+        except Exception as e:
+            err.append('rsa:%s' % str(e)[:60])
             continue
-        if 1 <= n <= 5000 and n > best:
-            best = n
-    return best
-def _qs(s):
-    """按 spec 的拼法把 dict 拼成 query（值做 urlencode，避免壳二次编码）。"""
-    import urllib.parse as _up
-    return _up.urlencode(s)
+        pairs = [(_maybe_hex(j.get('key')), _maybe_hex(j.get('iv')))]
+        try:
+            pairs.append((str(j.get('key')).encode(), str(j.get('iv')).encode()))
+        except Exception:
+            pass
+        for kb, ib in pairs:
+            if len(kb) not in (16, 24, 32) or len(ib) != 16:
+                continue
+            try:
+                return json.loads(aes_cbc_dec(kb, ib, raw_any(ct)))
+            except Exception as e:
+                err.append('aes:%s' % str(e)[:60])
+    raise ValueError('响应解不开：%s' % '; '.join(err)[:240])
+
+
+# ------------------------------------------------------------------ HTTP
+
+def http(url, method='POST', data=None, headers=None, timeout=12, ua=None, tries=2):
+    # 惰性导入：见文件头说明（壳里不一定有 urllib.request / urllib.parse /
+    # urllib.error / ssl，放顶层会让整个源在加载期就崩）
+    import ssl
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    method = (method or 'POST').upper()
+    body = None
+    if method == 'POST':
+        if isinstance(data, (bytes, bytearray)):
+            body = bytes(data)
+        else:
+            body = urllib.parse.urlencode(data or {}).encode()
+    hs = {'User-Agent': ua or UA, 'Accept': '*/*'}
+    if body is not None:
+        hs.setdefault('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8')
+    for k, v in (headers or {}).items():
+        if v is not None:
+            hs[k] = str(v)
+    last = ''
+    ctx = ssl._create_unverified_context()
+    for _ in range(max(1, tries)):
+        try:
+            rq = urllib.request.Request(url, data=body, headers=hs, method=method)
+            r = urllib.request.urlopen(rq, timeout=timeout, context=ctx)
+            return r.getcode(), r.read().decode('utf-8', 'ignore')
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, e.read().decode('utf-8', 'ignore')
+            except Exception:
+                return e.code, ''
+        except Exception as e:
+            last = '%s: %s' % (type(e).__name__, str(e)[:120])
+    raise IOError('请求失败 %s %s → %s' % (method, url, last))
+
+
+def http_json(url, method='POST', data=None, headers=None, **kw):
+    st, tx = http(url, method, data, headers, **kw)
+    try:
+        return json.loads(tx)
+    except ValueError:
+        raise IOError('返回不是 JSON（HTTP %s，%d 字节）：%s'
+                      % (st, len(tx), tx[:120].replace('\n', ' ')))
+
+
+# ------------------------------------------------------------------ JSON
+
+def jget(obj, path, default=None):
+    if not path:
+        return obj
+    p = path[2:] if path.startswith('$.') else path.lstrip('$.')
+    if not p:
+        return obj
+    cur = obj
+    for seg in p.split('.'):
+        if seg == '':
+            continue
+        if isinstance(cur, list):
+            try:
+                cur = cur[int(seg)]
+            except Exception:
+                return default
+            continue
+        if not isinstance(cur, dict):
+            return default
+        if seg not in cur:
+            return default
+        cur = cur[seg]
+    return cur
+
+
+def jlist(obj, path):
+    # 'a.b[]' 表示「取 a.b 这个数组」，'a.b' 也当数组取
+    p = path or ''
+    if p.endswith('[]'):
+        p = p[:-2]
+    v = jget(obj, p)
+    return v if isinstance(v, list) else []
+
+
+# ------------------------------------------------------------------ 站点
+
+def head_ok(url, timeout=5):
+    # 惰性导入：见文件头说明
+    import ssl
+    import urllib.error
+    import urllib.request
+    try:
+        rq = urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA})
+        r = urllib.request.urlopen(rq, timeout=timeout,
+                                   context=ssl._create_unverified_context())
+        return 200 <= r.getcode() < 500
+    except urllib.error.HTTPError as e:
+        return 200 <= e.code < 500
+    except Exception:
+        return False
+
+
+def pick_base(ext, spec=None):
+    # ext.site 可能是列表，也可能是一行纯文本；逐个 HEAD，第一个通的用
+    spec = spec or {}
+    cands = []
+    v = (ext or {}).get('site')
+    if isinstance(v, str):
+        cands.append(v)
+    elif isinstance(v, (list, tuple)):
+        cands = [x for x in v if x]
+    if not cands:
+        cands = list(spec.get('bases') or [])
+    cands = [c.rstrip('/') for c in cands
+             if isinstance(c, str) and c.startswith('http')]
+    if not cands:
+        return ''
+    if spec.get('no_check'):
+        return cands[0]
+    for c in cands:
+        if head_ok(c):
+            return c
+    return cands[0]
+
+
+# ====================================================================
+# 协议（改这里就够了；里面是标准 JSON，注释写在外面）
+# ====================================================================
+SPEC = json.loads('{\n "name": "WeiLai4K",\n "cls": "Lcom/github/catvod/spider/WeiLai4K;",\n "family": "form-plain",\n "ua": "",\n "base_from": "ext.site",\n "auth": {},\n "crypto": {\n  "cipher": "",\n  "mode": "",\n  "pad": "",\n  "rsa": "",\n  "digest": "",\n  "pub": "",\n  "priv": "",\n  "salt": "",\n  "hex_upper": false\n },\n "header": {\n  "lang": "zh_cn"\n },\n "entries": {\n  "homeContent": {\n   "static": true,\n   "resp": [\n    "type_id",\n    "type_name",\n    "class",\n    "filters",\n    "list",\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_pic_thumb",\n    "vod_pic_slide",\n    "vod_remarks"\n   ],\n   "classes": [\n    [\n     "1",\n     "?ac="\n    ]\n   ]\n  },\n  "homeVideoContent": {\n   "resp": [\n    "list",\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_pic_thumb",\n    "vod_pic_slide",\n    "vod_remarks"\n   ],\n   "list": "$.list",\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks"\n   }\n  },\n  "categoryContent": {\n   "resp": [\n    "list",\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_pic_thumb",\n    "vod_pic_slide",\n    "vod_remarks",\n    "pagecount",\n    "total",\n    "page",\n    "limit"\n   ],\n   "list": "$.list",\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks"\n   }\n  },\n  "detailContent": {\n   "resp": [\n    "list",\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_pic_thumb",\n    "vod_pic_slide",\n    "vod_remarks",\n    "type_name",\n    "vod_year",\n    "vod_area",\n    "vod_lang",\n    "vod_score",\n    "vod_director",\n    "vod_actor",\n    "vod_content",\n    "vod_blurb",\n    "vod_play_from",\n    "vod_play_url"\n   ],\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks",\n    "vod_year": "vod_year",\n    "vod_area": "vod_area",\n    "vod_actor": "vod_actor",\n    "vod_director": "vod_director",\n    "vod_content": "vod_content",\n    "vod_score": "vod_score"\n   }\n  },\n  "playerContent": {\n   "steps": [\n    {\n     "path": "http://",\n     "method": "post"\n    },\n    {\n     "path": "https://",\n     "method": "post"\n    },\n    {\n     "path": "//",\n     "method": "post"\n    },\n    {\n     "path": "https:",\n     "method": "post"\n    },\n    {\n     "path": "http",\n     "method": "post"\n    }\n   ],\n   "resp": [\n    "parse",\n    "url",\n    "header",\n    "jx"\n   ],\n   "url": "$.url",\n   "fields": [\n    "url"\n   ]\n  },\n  "searchContent": {\n   "list": "$.list",\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks"\n   }\n  }\n },\n "conf": {\n  "paths": 100,\n  "fields": 90,\n  "crypto": 0,\n  "classes": 100,\n  "filters": 0,\n  "map": 80\n },\n "todo": [\n  "没找到 RSA 公钥：如果源要发加密包，得手工补",\n  "没找到 RSA 私钥：回包若是加密的，解不开",\n  "没读到筛选 JSON，筛选项为空",\n  "playerContent 有 5 个请求，字段归属按路径归段，需人核一次",\n  "searchContent 的出参字段没切到，先沿用 homeVideoContent 的字段名"\n ]\n}')
+
+# 默认 ext（TVBox 配置里可以不给，给了就以配置为准）
+EXT_DEFAULT = json.loads('{}')
+
+# ====================================================================
+# 通用解释器
+# ====================================================================
+
+def _D(obj, **kw):
+    """壳约定：Spider 方法返回 dict，而不是 json 文本。
+
+    影视仓拿到 str 时不会自己解析，栏目会被整个丢掉 —— 界面表现就是主页一片空白、
+    连一个分类都不显示。所以这里直接把对象返回去；**kw 只是为了保留调用点
+    （json.dumps(..., ensure_ascii=False)）的原样形态，一律忽略。
+    """
+    return obj
 
 
 class Spider(object):
-    NAME = NAME
-    VERSION = VERSION
+    """影视仓 / TVBox 的 python 源接口。全部行为由上面的 SPEC 决定。"""
 
     def __init__(self):
-        self.extend = ''
-        self._pc = {}
+        self.base = ''
+        self.token = ''
+        self.uid = ''
+        self.ext = {}
+        self.ready = False
+        self.last_error = ''
+
+    # ---------------------------------------------------------- 框架接口
+
+    def getName(self):
+        return SPEC.get('name') or 'jarscan'
 
     def init(self, extend=''):
         try:
-            self.extend = str(extend or '').strip()
+            if not extend and EXT_DEFAULT:
+                extend = json.dumps(EXT_DEFAULT, ensure_ascii=False)
+            self.ext = json.loads(extend) if extend else {}
+            if not isinstance(self.ext, dict):
+                self.ext = {}
         except Exception:
-            self.extend = ''
-        return None
-
-    # ---------------------------------------------------------------- 网络
-    @staticmethod
-    def _req(url, params=None, headers=None, timeout=15, referer=''):
-        """取页面。头整份来自 SPEC（站点 WAF 按头像拦），不跟随 302。"""
-        if not url:
-            return ''
-        if params:
-            url = url + ('&' if '?' in url else '?') + _qs(params)
-        h = {}
-        for k, v in (SPEC.get('headers') or {}).items():
-            if v:
-                h[str(k)] = str(v)
+            self.ext = {}
+        if 'site' not in self.ext:
+            for k in ('host', 'url', 'api'):
+                if isinstance(self.ext.get(k), str) and self.ext[k].startswith('http'):
+                    self.ext['site'] = self.ext[k]
+                    break
+        self.base = pick_base(self.ext, {'bases': SPEC.get('bases') or []})
+        if not self.base:
+            # ext 没给站点时，用 SPEC 里写死的绝对 URL 反推一个 base
+            for it in (SPEC.get('entries') or {}).values():
+                for st in (it.get('steps') or []):
+                    m = re.match(r'^(https?://[^/]+)', st.get('path') or '')
+                    if m:
+                        self.base = m.group(1)
+                        break
+                if self.base:
+                    break
+        # 轮换队列：探测出来的优先，其余按原顺序垫后（域名会轮换失效）
+        cands = []
+        for v in (self.ext.get('site'), (SPEC.get('bases') or [])):
+            if isinstance(v, str):
+                v = [x.strip() for x in v.split(',') if x.strip()]
+            for u in (v or []):
+                if u not in cands:
+                    cands.append(u)
+        self._bases = ([self.base] if self.base else []) + [u for u in cands if u != self.base]
+        if not self.base:
+            self.last_error = '没有可用域名（ext.site 为空且 SPEC.bases 为空）'
+            return
         try:
-            for k, v in (headers or {}).items():
-                if v:
-                    h[str(k)] = str(v)
-        except Exception:
-            pass
-        if referer:
-            h['Referer'] = str(referer)
-        if _RQ is not None:
-            try:
-                r = _RQ.get(url, headers=h, timeout=timeout, verify=False,
-                            allow_redirects=False)
-                st = int(getattr(r, 'status_code', 0) or 0)
-                if st == 200:
-                    return getattr(r, 'text', '') or ''
-            except Exception:
-                pass
-        try:
-            import ssl
-            import urllib.request
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+            self._login()
+            self.ready = True
+        except Exception as e:
+            self.ready = False
+            self.last_error = '%s: %s' % (type(e).__name__, e)
 
-            class _NR(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self, rq, fp, code, msg, hd, newurl):
-                    return None
-            op = urllib.request.build_opener(
-                _NR, urllib.request.HTTPSHandler(context=ctx))
-            rq = urllib.request.Request(url, headers=h)
-            rs = op.open(rq, timeout=timeout)
-            if int(getattr(rs, 'status', 200) or 0) != 200:
-                return ''
-            raw = rs.read()
-            for enc in ('utf-8', 'gb18030'):
-                try:
-                    return raw.decode(enc)
-                except Exception:
-                    continue
-            return raw.decode('utf-8', 'ignore')
-        except Exception:
-            return ''
+    # ---------------------------------------------------------- 登录
 
-    @staticmethod
-    def _j(text):
+    def _login(self):
+        fam = SPEC.get('family') or ''
+        if fam == 'gz360-device':
+            return self._login_gz()
+        au = SPEC.get('auth') or {}
+        if au.get('token'):
+            self.token = str(au['token'])
+        if au.get('uid'):
+            self.uid = str(au['uid'])
+
+    def _login_gz(self):
+        au = SPEC.get('auth') or {}
+        dev = str(au.get('device_id') or '1a2b3c4d5e6f7g8h')
+        hot = str(au.get('hot_key') or '')
+        paths = au.get('paths') or {}
+        new_key = sha1_hex(uuid.uuid4().hex).upper()
+        buf = int32(int(time.time())) + int32(random.randint(-2147483648, 2147483647))
+        buf += bytes([3, 0]) + int32(jhash(dev))
+        if hot:
+            buf += int32(jhash(hmac_sha1_b64(hot, buf)))
+        old_key = b64e(buf)
+        body = {'new_key': new_key, 'old_key': old_key}
         try:
-            return json.loads(text)
-        except Exception:
+            d = self._req(paths.get('signIn') or '/App/Authentication/Device/signIn', body)
+        except IOError as e:
+            if 'code=403' not in str(e):
+                raise
+            body['recommend_id'] = ''
+            d = self._req(paths.get('signUp') or '/App/Authentication/Device/signUp', body)
+        self.token = str(d.get('token') or '')
+        self.uid = str(d.get('app_user_id') or '')
+        if not self.token:
+            raise IOError('登录没拿到 token：%r' % (list(d.keys())[:8],))
+
+    # ---------------------------------------------------------- 请求
+
+    def _req(self, path, params, method=''):
+        fam = SPEC.get('family') or ''
+        if fam == 'gz360-device':
+            return self._req_gz(path, params)
+        return self._req_plain(path, params, method)
+
+    def _req_plain(self, path, params, method=''):
+        if not path:
             return {}
-
-    @staticmethod
-    def _pick(obj, path):
-        cur = obj
-        for seg in (path or '').split('.'):
-            if not seg:
-                continue
-            if isinstance(cur, dict):
-                cur = cur.get(seg)
-            elif isinstance(cur, list) and seg.isdigit():
-                i = int(seg)
-                cur = cur[i] if i < len(cur) else None
-            else:
-                return None
-        return cur
-
-    @staticmethod
-    def _clean(s):
+        url = self._rebase(path)
+        hdr = dict(SPEC.get('header') or {})
+        m = (method or SPEC.get('method') or 'post').lower()
+        if m == 'get':
+            return self._plain(url, 'GET', params or None, hdr)
         try:
-            return re.sub(r'<[^>]+>', '', str(s or '')).replace('\u3000', ' ').strip()
-        except Exception:
-            return str(s or '')
+            return self._plain(url, 'POST', params, hdr)
+        except IOError as e:
+            # 405/404 基本都是「其实该用 GET」；试一次 GET，通了就记住
+            msg = str(e)
+            if not any(x in msg for x in ('HTTP 405', 'HTTP 404', 'code=405', 'code=404')):
+                raise
+            d = self._plain(url, 'GET', params or None, hdr)
+            SPEC['method'] = 'get'
+            return d
+
+    def _plain(self, url, verb, params, hdr):
+        d = http_json(url, verb, params, hdr)
+        code = d.get('code') if isinstance(d, dict) else None
+        if code not in (None, 0, 1, 200):
+            raise IOError('code=%s msg=%s' % (code, d.get('msg') or d.get('message')))
+        return d
+
+    def _req_gz(self, path, params):
+        c = SPEC.get('crypto') or {}
+        k1, k2 = randstr(16), randstr(16)
+        body = json.dumps(params, ensure_ascii=False, separators=(',', ':'))
+        enc = hex_up(aes_cbc_enc(k1, k2, body))
+        keys = rsa_enc_b64(c.get('pub') or '',
+                           json.dumps({'key': k1, 'iv': k2}, separators=(',', ':')))
+        ts = str(int(time.time()))
+        pairs = [('token_id', ''), ('token', self.token), ('phone_type', '1'),
+                 ('request_key', enc), ('app_id', '1'), ('time', ts), ('keys', keys)]
+        raw = ','.join('%s=%s' % kv for kv in pairs) + (c.get('salt') or '')
+        pairs.append(('signature', md5_hex(raw).upper()))
+        pairs.append(('phone_model', 'xiaomi-m2102k1c'))
+        pairs.append(('ad_version', ''))
+        hdr = dict(SPEC.get('header') or {})
+        hdr['User-Agent'] = SPEC.get('ua') or 'okhttp/3.12.0'
+        hdr['referer'] = self.base
+        obj = self._send(path, pairs)
+        code = obj.get('code')
+        if code != 200:
+            raise IOError('code=%s msg=%s' % (code, obj.get('msg') or obj.get('message')))
+        if c.get('priv'):
+            return unwrap_obj(c['priv'], obj)
+        return obj.get('data') or {}
+
+    def _send(self, path, pairs):
+        """带域名轮换的发送：传输层坏 / 路由不存在就换下一个域名，协议错不换。"""
+        last = ''
+        for base in (self._bases or [self.base])[:4]:
+            if not base:
+                continue
+            url = path if path.startswith('http') else base + path
+            hdr = dict(SPEC.get('header') or {})
+            hdr['User-Agent'] = SPEC.get('ua') or 'okhttp/3.12.0'
+            hdr['referer'] = base
+            try:
+                st, tx = http(url, 'POST', dict(pairs), hdr)
+            except Exception as e:
+                last = '%s @%s' % (type(e).__name__, base)
+                continue
+            try:
+                obj = json.loads(tx)
+            except ValueError:
+                last = 'HTTP %s 非 JSON @%s' % (st, base)
+                if st and st < 500:
+                    raise IOError(last + '：' + tx[:80])
+                continue
+            self.base = base
+            if obj.get('code') in (300, 301, 302, 303, 304, 305):
+                return obj          # 签名/token 类错误，换域名没用
+            if obj.get('code') == 200:
+                return obj
+            last = 'code=%s msg=%s @%s' % (obj.get('code'), obj.get('msg') or '', base)
+        raise IOError(last or '没有可用域名')
+
+    def _rebase(self, path):
+        """jar 里写死的域名基本都换过好几轮了：ext 给了站点就顶掉它的 host。
+
+        只认「纯主机」形态的 site，避免把 .txt 之类的分发地址当 host。
+        """
+        if not path.startswith('http'):
+            return (self.base or '') + path
+        site = self.ext.get('site') if isinstance(self.ext, dict) else ''
+        if isinstance(site, list):
+            site = site[0] if site else ''
+        if not isinstance(site, str) or not re.match(r'^https?://[^/]+/?$', site.strip()):
+            return path
+        rest = path.split('://', 1)[1]
+        rest = rest[rest.find('/'):] if '/' in rest else '/'
+        return site.strip().rstrip('/') + rest
+
+    # ---------------------------------------------------------- 取值
+
+    def _fill(self, body, kw=None):
+        kw = dict(kw or {})
+        base = {'tid': '', 'pg': '1', 'key': '', 'id': '', 'flag': '',
+                'ts': str(int(time.time())),
+                'token': self.token, 'uid': self.uid}
+        base.update(kw)
+        ext = self.ext if isinstance(self.ext, dict) else {}
+        ext = ext.get('extend') if isinstance(ext.get('extend'), dict) else ext
+        out = {}
+        for k, t in (body or {}).items():
+            if not isinstance(t, str):
+                out[k] = t
+                continue
+            m = re.match(r'^\{(\w+)(?:\|(.*))?\}$', t)
+            if not m:
+                out[k] = t
+                continue
+            name, dft = m.group(1), m.group(2)
+            v = base.get(name)
+            if v in (None, ''):
+                v = ext.get(name, dft if dft is not None else '')
+            out[k] = '' if v is None else str(v)
+        return out
+
+    def _pick(self, raw, names):
+        for n in names:
+            v = raw.get(n)
+            if v not in (None, ''):
+                return v
+        return ''
+
+    def _v(self, raw, mp):
+        mp = mp or {}
+        get = lambda k, al: (raw.get(mp.get(k)) if mp.get(k) else None) or self._pick(raw, al)  # noqa: E731
+        v = {
+            'vod_id': str(get('vod_id', ('vod_id', 'id', 'vid', 'd_id')) or ''),
+            'vod_name': str(get('vod_name', ('vod_name', 'c_name', 'name', 'title')) or ''),
+            'vod_pic': str(get('vod_pic', ('vod_pic', 'c_pic', 'pic', 'cover')) or ''),
+        }
+        for key, al in (('vod_remarks', ('new_continue', 'vod_remarks', 'vod_continu', 'remarks')),
+                        ('vod_year', ('vod_year', 'vod_addtime', 'year')),
+                        ('vod_area', ('vod_area', 'area')),
+                        ('vod_actor', ('vod_actor', 'actor')),
+                        ('vod_director', ('vod_director', 'vod_directed', 'director')),
+                        ('vod_content', ('vod_use_content', 'vod_content', 'content'))):
+            val = get(key, al)
+            if val not in (None, ''):
+                v[key] = str(val)
+        sc = get('vod_score', ('vod_scroe', 'vod_score', 'vod_douban_score', 'score'))
+        if sc not in (None, ''):
+            v['vod_remarks'] = ('%s 评分:%s' % (v.get('vod_remarks', ''), sc)).strip()
+        return v
+
+    def _list(self, entry, kw=None):
+        item = (SPEC.get('entries') or {}).get(entry) or {}
+        step = (item.get('steps') or [{}])[0]
+        d = self._req(step.get('path') or '', self._fill(item.get('body'), kw),
+                      step.get('method') or '')
+        lst = jlist(d, item.get('list') or '$.list')
+        return [self._v(x, item.get('map')) for x in lst if isinstance(x, dict)]
+
+    # ---------------------------------------------------------- 六个入口
 
     def homeContent(self, filter=False):
-        try:
-            ch = (SPEC.get('channels') or {}).get('items') or []
-            classes = [{'type_id': str(t), 'type_name': str(n)} for t, n in ch]
-            if not classes:
-                classes = [{'type_id': 'all', 'type_name': '全部'}]
-            filters = {}
-            fd = SPEC.get('filters') or {}
-            bt = fd.get('by_tid') or {}
-            for tid, _n in (ch or [['all', '全部']]):
-                # jar 里每个频道的筛选组不同（电视剧没有「地区」，电影才有点播和院线），
-                # 所以按 type_id 各给一套；没定义的频道就是空列表，壳里不显示筛选条。
-                keys = bt.get(str(tid)) or ([] if bt else (fd.get('keys') or []))
-                item = []
-                for key, name, vals in keys:
-                    if not vals:
-                        continue
-                    item.append({'key': key, 'name': name,
-                                 'value': [{'n': v[0], 'v': v[1]} for v in vals]})
-                filters[str(tid)] = item
-            return {'class': classes, 'filters': filters, 'list': []}
-        except Exception:
-            return {'class': [{'type_id': 'all', 'type_name': '全部'}],
-                    'filters': {}, 'list': []}
+        item = (SPEC.get('entries') or {}).get('homeContent') or {}
+        out = {}
+        classes = [{'type_id': a, 'type_name': b} for a, b in (item.get('classes') or [])]
+        if classes:
+            out['class'] = classes
+        if filter and item.get('filters'):
+            out['filters'] = item['filters']
+        return _D(out, ensure_ascii=False)
 
     def homeVideoContent(self):
-        return {'list': []}
+        item = (SPEC.get('entries') or {}).get('homeVideoContent') or {}
+        try:
+            return _D({'list': self._list('homeVideoContent')}, ensure_ascii=False)
+        except Exception as e:
+            return _D({'list': [], 'msg': str(e)}, ensure_ascii=False) \
+                if item else _D({'list': []})
 
-    # ---------------------------------------------------------------- 分类
     def categoryContent(self, tid, pg, filter=False, extend=None):
         try:
-            t = str(tid or '')
-            ch = (SPEC.get('channels') or {}).get('items') or []
-            if t in ('', 'all') and ch:
-                t = str(ch[0][0])
-            try:
-                p = int(str(pg).strip() or 1)
-            except Exception:
-                p = 1
-            if p < 1:
-                p = 1
-            L = SPEC.get('list') or {}
-            if p <= 1:
-                path = str(L.get('p1') or '/{id}/')
-            else:
-                path = str(L.get('paged') or '')
-                if not path:
-                    path = str(L.get('p1') or '/{id}/')
-                path = path.replace('{p}', str(p))
-            path = path.replace('{id}', t)
-            html = self._req(_abs(path), referer=HOST + '/')
-            lst = _rows(html)
-            # 页数：第 1 页的页码条报的数最准，中途页会缩水，所以记住「本频道」
-            # 见过的最大页码。必须按 tid 分开记 —— 各频道页数不同（4k-av 电影 34
-            # 页、剧集 17 页），记成全局一个值会让剧集末端翻到空页。
-            mp = _maxpage(html)
-            fb = int((SPEC.get('paging') or {}).get('fallback') or 0)
-            cur = max(mp, self._pc.get(t) or 0, p if lst else 0)
-            if not cur and fb:
-                cur = fb
-            self._pc[t] = cur
-            total_pg = p if not lst else cur
-            return {'list': lst, 'page': p, 'pagecount': total_pg,
-                    'limit': len(lst) or 24,
-                    'total': total_pg * (len(lst) or 24)}
-        except Exception:
-            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 24, 'total': 0}
+            lst = self._list('categoryContent', {'tid': str(tid), 'pg': str(pg)})
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
+                              ensure_ascii=False)
+        n = int(pg or 1)
+        return _D({'list': lst, 'page': n, 'pagecount': 9999,
+                           'limit': 90, 'total': 999999}, ensure_ascii=False)
 
-    def detailContent(self, ids=None):
+    def searchContent(self, key, quick=False):
         try:
-            arr = ids if isinstance(ids, list) else [ids]
-            key = str(arr[0] if arr else '')
-            if not key:
-                return {'list': []}
-            url = key if key.startswith('http') else _abs(key)
-            html = self._req(url, referer=HOST + '/')
-            d = SPEC.get('detail') or {}
-            name = _f1(html, d.get('name')) or ''
-            if not name:
-                name = _f1(html, r'<title[^>]*>([^<]{2,80})</title>')
-            # 剧集页的 h1 是「片名 第N集」，把集号尾巴去掉才是片名。
-            # 只去尾部，不动片名里本来就有的「第一季」这类词。
-            name = re.sub(r'\s*(?:第\s*\d+\s*[集期话]|EP?\s*\d+)\s*$', '', name or '',
-                          flags=re.I).strip() or name
-            pic = _abs(_f1(html, d.get('pic')))
-            content = _f1(html, d.get('content'))
-            year = _f1(html, d.get('year'))
-            area = _f1(html, d.get('area'))
-            vtype = _f1(html, d.get('type'))
+            lst = self._list('searchContent', {'key': key})
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
+                              ensure_ascii=False)
+        return _D({'list': lst}, ensure_ascii=False)
 
-            # 选集：优先在选集容器里按「单个条目」切（当前集常是 <img> 没有 <a>，
-            # 全页扫 <a> 会漏掉第 1 集，还会把导航链接当剧集）
-            block = ''
-            bex = d.get('eps_block')
-            if bex:
-                c0 = _rx(bex)
-                m = c0.search(html) if c0 is not None else None
-                if m:
-                    block = m.group(m.lastindex or 1) or ''
-            items = []
-            iex = d.get('eps_item')
-            if d.get('eps_block'):
-                # SPEC 声明了选集容器，本页却没有 → 这一页没有剧集列表（电影页）。
-                # 绝不能退回全页扫 <a>：那会把握索、标签、多语言切换全当剧集，
-                # 4k-av 电影页实测能扫出 89 条假剧集。
-                if block and iex:
-                    c = _rx(iex)
-                    if c is not None:
-                        items = [m.group(1) for m in c.finditer(block)]
-            else:
-                c = _rx(d.get('eps') or r'<a\b[^>]{0,500}>[\s\S]{0,1500}?</a>')
-                if c is not None:
-                    items = [m.group(0) for m in c.finditer(html)]
-            lab_pat = d.get('eps_label') or ''
-            lc = _rx(lab_pat) if lab_pat else None
-            hx = _rx(d.get('eps_href') or r'href="([^"]+)"')
-            tx = _rx(d.get('eps_title') or r'title="([^"]{0,80})"')
-            eps = []
-            seen = {}
-            for i, seg in enumerate(items, 1):
-                href = ''
-                if hx is not None:
-                    m = hx.search(seg)
-                    if m:
-                        href = m.group(1)
-                ttl = ''
-                if tx is not None:
-                    m = tx.search(seg)
-                    if m:
-                        ttl = _txt(m.group(1))
-                idx = 0
-                if lc is not None and ttl:
-                    m = lc.search(ttl)
-                    if m:
-                        try:
-                            idx = int(m.group(1))
-                        except Exception:
-                            idx = 0
-                if not idx:
-                    idx = i
-                u = _abs(href) if href else url
-                if not u or u in seen:
-                    continue
-                seen[u] = 1
-                lab = ('第%d集' % idx) if idx else ('第%d集' % i)
-                eps.append((idx, lab, u))
-            if len(eps) > 1:
-                eps.sort(key=lambda x: x[0])
-            if eps:
-                play = ['%s$%s' % (lab, u) for _i, lab, u in eps]
-            else:
-                play = ['正片$%s' % url]
-            # 备注：多集给「更新至N集」，单片给画质；列表字段抓不到时从正文兜一次
-            rem = ''
-            if len(eps) > 1:
-                rem = '更新至%d集' % eps[-1][0]
-            else:
-                rem = _f1(html, (SPEC.get('item') or {}).get('remarks'))
-                if not rem:
-                    rem = _f1(html, '(?:分辨率|清晰度|画质)[^:：]{0,6}[:：]\\s*([^<\\n]{2,30})')
-            vod = {
-                'vod_id': key,
-                'vod_name': name or _txt(key),
-                'vod_pic': pic,
-                'vod_remarks': rem,
-                'vod_content': (content or name or '') +
-                               '\n\n[' + NAME + ' ' + VERSION + ']',
-                'type_name': vtype,
-                'vod_area': area,
-                'vod_year': year,
-                'vod_play_from': NAME,
-                'vod_play_url': '#'.join(play),
-            }
-            return {'list': [vod]}
-        except Exception:
-            return {'list': []}
-
-    # ---------------------------------------------------------------- 搜索
-    def searchContent(self, key, quick=False, pg='1'):
+    def detailContent(self, ids):
+        item = (SPEC.get('entries') or {}).get('detailContent') or {}
+        vid = str(ids[0] if isinstance(ids, (list, tuple)) else ids)
+        steps = item.get('steps') or []
+        info_step = next((s for s in steps if s.get('role') == 'info'), steps[0] if steps else {})
+        ep_step = next((s for s in steps if s.get('role') == 'episodes'), None)
         try:
-            si = SPEC.get('search') or {}
-            path = str(si.get('path') or '')
-            if not path:
-                return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 24, 'total': 0}
-            try:
-                p = int(str(pg).strip() or 1)
-            except Exception:
-                p = 1
-            u = path.replace('{q}', _q(_txt(key)))
-            if p > 1:
-                sep = '&' if '?' in u else '?'
-                u = u + sep + 'page=' + str(p)
-            html = self._req(_abs(u), referer=HOST + '/')
-            lst = _rows(html)
-            return {'list': lst, 'page': p,
-                    'pagecount': (p + 1) if lst else p,
-                    'limit': len(lst) or 24, 'total': len(lst)}
-        except Exception:
-            return {'list': [], 'page': 1, 'pagecount': 1, 'limit': 24, 'total': 0}
+            d = self._req(info_step.get('path') or '',
+                          self._fill(info_step.get('body'), {'id': vid}))
+            info = jget(d, info_step.get('info') or '$.vodInfo') or d
+            v = self._v(info if isinstance(info, dict) else {}, item.get('map'))
+            v['vod_id'] = vid
+            if ep_step:
+                ep = self._req(ep_step.get('path') or '',
+                               self._fill(ep_step.get('body'), {'id': vid}))
+                lines = jlist(ep, ep_step.get('list') or '$.list')
+                order = item.get('quality_order') or ['1080']
+                epspec = item.get('episode') or {}
+                pkey = epspec.get('param') or 'play.{q}.param'
+                tkey = epspec.get('title') or 'title'
+                urls = []
+                for i, line in enumerate(lines):
+                    if not isinstance(line, dict):
+                        continue
+                    param = ''
+                    for q in order:
+                        cand = jget(line, pkey.replace('{q}', str(q)))
+                        if cand:
+                            param = str(cand)
+                            break
+                    if not param:
+                        continue
+                    title = str(jget(line, tkey) or (i + 1))
+                    urls.append('%s$%s' % (title, b64e(param)))
+                if urls:
+                    v['vod_play_from'] = item.get('from') or SPEC.get('name') or ''
+                    v['vod_play_url'] = '#'.join(urls)
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)},
+                              ensure_ascii=False)
+        return _D({'list': [v]}, ensure_ascii=False)
 
-    # ---------------------------------------------------------------- 播放
-    def _rq(self):
-        return _RQ
-
-    def playerContent(self, flag, did, vipFlags=None):
-        """剧集值本身就是「该集的页面 URL」，进页面抓 <source>/m3u8 直链。
-        抓不到才退回 parse=1 交壳 —— 抓到了却交壳，等于让用户在壳里多选一次解析。"""
-        page = str(did or '')
+    def playerContent(self, flag, pid, vipFlags=None):
+        item = (SPEC.get('entries') or {}).get('playerContent') or {}
+        step = (item.get('steps') or [{}])[0]
         try:
-            if page and not page.startswith('http'):
-                page = _abs(page)
-        except Exception:
-            pass
-        try:
-            html = self._req(page, referer=HOST + '/') if page else ''
-            pl = (SPEC.get('detail') or {}).get('play') or []
-            u = _f1(html, pl) if pl else ''
-            if u:
-                u = u.replace('&amp;', '&')
-                if u.startswith('//'):
-                    u = 'https:' + u
-                elif not u.startswith('http'):
-                    u = _abs(u)
-                if u:
-                    return {'parse': 0, 'url': u, 'jx': 0,
-                            'header': {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent')
-                                       or 'Mozilla/5.0',
-                                       'Referer': HOST + '/'}}
-        except Exception:
-            pass
-        return {'parse': 1, 'url': page, 'jx': 0,
-                'header': {'User-Agent': (SPEC.get('headers') or {}).get('User-Agent')
-                           or 'Mozilla/5.0'}}
+            if item.get('flag') == 'base64_qs':
+                qs = b64d(flag).decode('utf-8', 'ignore')
+                params = dict(urllib.parse.parse_qsl(qs))
+                if 'vod_d_id' in params and 'vod_id' not in params:
+                    params['vod_id'] = params.pop('vod_d_id')
+            else:
+                params = self._fill(item.get('body'),
+                                    {'id': pid, 'flag': flag}) or {'flag': flag, 'id': pid}
+            d = self._req(step.get('path') or '', params, step.get('method') or '')
+            url = jget(d, item.get('url') or '$.url') or ''
+        except Exception as e:
+            return _D({'parse': 1, 'url': '', 'msg': '%s: %s'
+                               % (type(e).__name__, e)}, ensure_ascii=False)
+        out = {'parse': 0, 'playUrl': '', 'url': url}
+        if item.get('header'):
+            out['header'] = json.dumps(item['header'], ensure_ascii=False)
+        return _D(out, ensure_ascii=False)
