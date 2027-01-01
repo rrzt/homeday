@@ -9,7 +9,7 @@
 怎么改：
     协议全部在下面的 SPEC 里，路径 / 字段 / 常量都直接改字符串；
     Spider 是通用解释器，不要动。改完先跑 python -c "import 本文件" 看有没有语法错。
-生成时间 2027-01-01 11:54
+生成时间 2027-01-01 12:05
 """
 
 # ====================================================================
@@ -26,8 +26,10 @@ import ssl
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
+# 注意：urllib.request 不在这里导。影视仓/TVBox 的受限运行时不一定提供这个子模块，
+# 顶层导入会让整个源在加载期就 ModuleNotFoundError、连 class Spider 都建不起来
+# （表现为「栏目一片空白」）。统一在真正发请求的函数里惰性导入，见 http() / head_ok()。
 
 UA = 'okhttp/3.12.0'
 _ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
@@ -422,6 +424,7 @@ def unwrap_obj(priv_b64, obj):
 # ------------------------------------------------------------------ HTTP
 
 def http(url, method='POST', data=None, headers=None, timeout=12, ua=None, tries=2):
+    import urllib.request   # 惰性导入：见文件头说明
     method = (method or 'POST').upper()
     body = None
     if method == 'POST':
@@ -499,6 +502,7 @@ def jlist(obj, path):
 # ------------------------------------------------------------------ 站点
 
 def head_ok(url, timeout=5):
+    import urllib.request   # 惰性导入：见文件头说明
     try:
         rq = urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA})
         r = urllib.request.urlopen(rq, timeout=timeout,
