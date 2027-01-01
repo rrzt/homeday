@@ -1,5 +1,5 @@
-# 【已验证 · s8 五项全通 100 分 2026-12-18 15:38】由 D 档向导生成于 2026-12-18 15:38
-# 站点：https://www.dytiantang.cc
+# 【已验证 · s8 五项全通 100 分 2026-12-20 21:10】由 D 档向导生成于 2026-12-20 21:10
+# 站点：https://bfzyapi.com
 # -*- coding: utf-8 -*-
 # 接口形态：通用 JSON（-）
 #   列表 -
@@ -8,7 +8,7 @@
 #   签名 无（若接口要签名，改 SIGN_ALGO/SIGN_KEY 两行）
 #   播放 直链
 # 向导源 · 苹果CMS 采集接口源
-# 由 tvtool 生成于 2026-12-18 15:38   站点：https://www.dytiantang.cc
+# 由 tvtool 生成于 2026-12-20 21:10   站点：https://bfzyapi.com
 #
 # 改站点只需动 HOSTS / API 两个常量；换线路只改 HOSTS 列表。
 # USE_REQUESTS=True 走 requests（影视仓一般都带），装不上会自动退回 urllib。
@@ -45,11 +45,11 @@ def _ssl_ctx():
 
 
 HOSTS = [
-    'https://www.dytiantang.cc',
+    'https://bfzyapi.com',
 ]
 API = '/api.php/provide/vod/'
 UA = 'Mozilla/5.0 (Linux; Android 12; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36'
-REFERER = 'https://www.dytiantang.cc/'
+REFERER = 'https://bfzyapi.com/'
 COOKIE = ''              # 空则不带头；WAF/登录站把采到的 cookie 粘这里
 USE_REQUESTS = True
 TIMEOUT = 8
