@@ -4,12 +4,12 @@
     来源      spider-20261117c.jar#classes.dex
     族        form-plain
     置信度    paths 100% / fields 0% / crypto 0% / classes 90% / filters 85% / map 80%
-    待核      没找到 RSA 公钥：如果源要发加密包，得手工补；没找到 RSA 私钥：回包若是加密的，解不开；playerContent 有 2 个请求，字段归属按路径归段，需人核一次；域名取自 dex 常量（探针未拿到 JSON，按 hosts 原序（已剔除像静态页的候选））：http://122.228.193.211:18008, http://43.240.158.154:18004
+    待核      没找到 RSA 公钥：如果源要发加密包，得手工补；没找到 RSA 私钥：回包若是加密的，解不开；playerContent 有 2 个请求，字段归属按路径归段，需人核一次；域名取自 dex 常量（内部类客户端宿主优先）：https://323433ssdfd.top, http://122.228.193.199:30399, http://122.228.193.211:18008
 
 怎么改：
     协议全部在下面的 SPEC 里，路径 / 字段 / 常量都直接改字符串；
     Spider 是通用解释器，不要动。改完先跑 python -c "import 本文件" 看有没有语法错。
-生成时间 2027-01-02 17:22
+生成时间 2027-01-02 19:07
 """
 
 # ====================================================================
@@ -256,6 +256,28 @@ def aes_cbc_enc(key, iv, data):
         prev = _enc_block(w, nr, blk)
         out += prev
     return bytes(out)
+
+
+def aes_ecb_enc(key, data):
+    """AES/ECB/PKCS5 —— 和 jar 里 `Cipher.getInstance("AES/ECB/PKCS5Padding")` 等价。
+
+    ECB 没有 IV，但 PKCS5 与 PKCS7 在 AES 上完全一样（块 16），直接复用 _pkcs7。
+    """
+    key, data = _tob(key), _tob(data)
+    w, nr = _expand(key)
+    data = _pkcs7(data)
+    return b''.join(_enc_block(w, nr, data[i:i + 16]) for i in range(0, len(data), 16))
+
+
+def aes_ecb_dec(key, data):
+    key, data = _tob(key), _tob(data)
+    if len(data) % 16:
+        raise ValueError('密文长度不是 16 的倍数（%d）' % len(data))
+    w, nr = _expand(key)
+    out = b''.join(_dec_block(w, nr, data[i:i + 16]) for i in range(0, len(data), 16))
+    if out and 1 <= out[-1] <= 16:
+        out = out[:-out[-1]]
+    return out
 
 
 def aes_cbc_dec(key, iv, data):
@@ -543,12 +565,106 @@ def pick_base(ext, spec=None):
         if head_ok(c):
             return c
     return cands[0]
+# ------------------------------------------------------------------ protobuf / 二进制 POST
+
+def pb_varint(n):
+    n = int(n)
+    out = b''
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        out += bytes([b | 0x80]) if n else bytes([b])
+        if not n:
+            return out
+
+
+def pb_bytes(num, s):
+    b = s.encode('utf-8') if isinstance(s, str) else bytes(s)
+    return pb_varint(num << 3 | 2) + pb_varint(len(b)) + b
+
+
+def pb_int(num, v):
+    return pb_varint(num << 3) + pb_varint(int(v))
+
+
+def _pb_varint(raw, i):
+    r = s = 0
+    while i < len(raw):
+        b = raw[i]
+        i += 1
+        r |= (b & 0x7f) << s
+        if not b & 0x80:
+            return r, i
+        s += 7
+        if s > 63:
+            break
+    return None, i
+
+
+def pb_parse(raw):
+    out, i, n = [], 0, len(raw or b'')
+    while i < n:
+        tag, i = _pb_varint(raw, i)
+        if tag is None:
+            break
+        num, wire = tag >> 3, tag & 7
+        if wire == 0:
+            v, i = _pb_varint(raw, i)
+            out.append((num, wire, v))
+        elif wire == 2:
+            ln, i = _pb_varint(raw, i)
+            out.append((num, wire, raw[i:i + ln]))
+            i += ln
+        elif wire == 5:
+            i += 4
+        elif wire == 1:
+            i += 8
+        else:
+            break
+    return out
+
+
+def pb_code(raw):
+    for num, wire, v in pb_parse(raw or b''):
+        if num == 1 and wire == 0:
+            return v
+    return -1
+
+
+def pb_data(raw):
+    for num, wire, v in pb_parse(raw or b''):
+        if num == 3 and wire == 2:
+            return v
+    return b''
+
+
+def http_bytes(url, method='POST', data=None, headers=None, timeout=15, ua=None):
+    """要回二进制（protobuf）时用；`http` 会把 body 按 utf-8 解码，二进制会烂掉。"""
+    import ssl
+    import urllib.error
+    import urllib.request
+    method = (method or 'POST').upper()
+    body = bytes(data) if isinstance(data, (bytes, bytearray)) else data
+    hs = {'User-Agent': ua or UA}
+    for k, v in (headers or {}).items():
+        if v is not None:
+            hs[k] = str(v)
+    ctx = ssl._create_unverified_context()
+    try:
+        rq = urllib.request.Request(url, data=body, headers=hs, method=method)
+        r = urllib.request.urlopen(rq, timeout=timeout, context=ctx)
+        return r.getcode(), r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, e.read()
+        except Exception:
+            return e.code, b''
 
 
 # ====================================================================
 # 协议（改这里就够了；里面是标准 JSON，注释写在外面）
 # ====================================================================
-SPEC = json.loads('{\n "name": "Siyuan4K",\n "cls": "Lcom/github/catvod/spider/Siyuan4K;",\n "family": "form-plain",\n "ua": "",\n "base_from": "dex.host",\n "auth": {},\n "crypto": {\n  "cipher": "",\n  "mode": "",\n  "pad": "",\n  "rsa": "",\n  "digest": "",\n  "pub": "",\n  "priv": "",\n  "salt": "",\n  "hex_upper": false\n },\n "header": {\n  "lang": "zh_cn"\n },\n "entries": {\n  "homeContent": {\n   "static": true,\n   "resp": [\n    "class",\n    "filters",\n    "list"\n   ],\n   "classes": [\n    [\n     "电影",\n     "电影"\n    ],\n    [\n     "剧集",\n     "剧集"\n    ],\n    [\n     "综艺",\n     "综艺"\n    ],\n    [\n     "动漫",\n     "动漫"\n    ],\n    [\n     "短剧",\n     "短剧"\n    ],\n    [\n     "漫剧",\n     "漫剧"\n    ]\n   ],\n   "filters": {\n    "电影": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "喜剧",\n        "v": "喜剧"\n       },\n       {\n        "n": "爱情",\n        "v": "爱情"\n       },\n       {\n        "n": "恐怖",\n        "v": "恐怖"\n       },\n       {\n        "n": "动作",\n        "v": "动作"\n       },\n       {\n        "n": "科幻",\n        "v": "科幻"\n       },\n       {\n        "n": "剧情",\n        "v": "剧情"\n       },\n       {\n        "n": "战争",\n        "v": "战争"\n       },\n       {\n        "n": "警匪",\n        "v": "警匪"\n       },\n       {\n        "n": "犯罪",\n        "v": "犯罪"\n       },\n       {\n        "n": "动画",\n        "v": "动画"\n       },\n       {\n        "n": "奇幻",\n        "v": "奇幻"\n       },\n       {\n        "n": "武侠",\n        "v": "武侠"\n       },\n       {\n        "n": "冒险",\n        "v": "冒险"\n       },\n       {\n        "n": "枪战",\n        "v": "枪战"\n       },\n       {\n        "n": "悬疑",\n        "v": "悬疑"\n       },\n       {\n        "n": "惊悚",\n        "v": "惊悚"\n       },\n       {\n        "n": "经典",\n        "v": "经典"\n       },\n       {\n        "n": "青春",\n        "v": "青春"\n       },\n       {\n        "n": "文艺",\n        "v": "文艺"\n       },\n       {\n        "n": "微电影",\n        "v": "微电影"\n       },\n       {\n        "n": "古装",\n        "v": "古装"\n       },\n       {\n        "n": "历史",\n        "v": "历史"\n       },\n       {\n        "n": "运动",\n        "v": "运动"\n       },\n       {\n        "n": "农村",\n        "v": "农村"\n       },\n       {\n        "n": "儿童",\n        "v": "儿童"\n       },\n       {\n        "n": "网络电影",\n        "v": "网络电影"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "大陆",\n        "v": "大陆"\n       },\n       {\n        "n": "香港",\n        "v": "香港"\n       },\n       {\n        "n": "台湾",\n        "v": "台湾"\n       },\n       {\n        "n": "美国",\n        "v": "美国"\n       },\n       {\n        "n": "法国",\n        "v": "法国"\n       },\n       {\n        "n": "英国",\n        "v": "英国"\n       },\n       {\n        "n": "日本",\n        "v": "日本"\n       },\n       {\n        "n": "韩国",\n        "v": "韩国"\n       },\n       {\n        "n": "德国",\n        "v": "德国"\n       },\n       {\n        "n": "泰国",\n        "v": "泰国"\n       },\n       {\n        "n": "印度",\n        "v": "印度"\n       },\n       {\n        "n": "意大利",\n        "v": "意大利"\n       },\n       {\n        "n": "西班牙",\n        "v": "西班牙"\n       },\n       {\n        "n": "加拿大",\n        "v": "加拿大"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "法语",\n        "v": "法语"\n       },\n       {\n        "n": "德语",\n        "v": "德语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "剧集": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "古装",\n        "v": "古装"\n       },\n       {\n        "n": "战争",\n        "v": "战争"\n       },\n       {\n        "n": "青春",\n        "v": "青春"\n       },\n       {\n        "n": "偶像",\n        "v": "偶像"\n       },\n       {\n        "n": "喜剧",\n        "v": "喜剧"\n       },\n       {\n        "n": "家庭",\n        "v": "家庭"\n       },\n       {\n        "n": "犯罪",\n        "v": "犯罪"\n       },\n       {\n        "n": "动作",\n        "v": "动作"\n       },\n       {\n        "n": "奇幻",\n        "v": "奇幻"\n       },\n       {\n        "n": "剧情",\n        "v": "剧情"\n       },\n       {\n        "n": "历史",\n        "v": "历史"\n       },\n       {\n        "n": "经典",\n        "v": "经典"\n       },\n       {\n        "n": "乡村",\n        "v": "乡村"\n       },\n       {\n        "n": "情景",\n        "v": "情景"\n       },\n       {\n        "n": "商战",\n        "v": "商战"\n       },\n       {\n        "n": "网剧",\n        "v": "网剧"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "内地",\n        "v": "内地"\n       },\n       {\n        "n": "韩国",\n        "v": "韩国"\n       },\n       {\n        "n": "香港",\n        "v": "香港"\n       },\n       {\n        "n": "台湾",\n        "v": "台湾"\n       },\n       {\n        "n": "日本",\n        "v": "日本"\n       },\n       {\n        "n": "美国",\n        "v": "美国"\n       },\n       {\n        "n": "泰国",\n        "v": "泰国"\n       },\n       {\n        "n": "英国",\n        "v": "英国"\n       },\n       {\n        "n": "新加坡",\n        "v": "新加坡"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       },\n       {\n        "n": "2009",\n        "v": "2009"\n       },\n       {\n        "n": "2008",\n        "v": "2008"\n       },\n       {\n        "n": "2007",\n        "v": "2007"\n       },\n       {\n        "n": "2006",\n        "v": "2006"\n       },\n       {\n        "n": "2005",\n        "v": "2005"\n       },\n       {\n        "n": "2004",\n        "v": "2004"\n       },\n       {\n        "n": "2003",\n        "v": "2003"\n       },\n       {\n        "n": "2002",\n        "v": "2002"\n       },\n       {\n        "n": "2001",\n        "v": "2001"\n       },\n       {\n        "n": "2000",\n        "v": "2000"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "综艺": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "选秀",\n        "v": "选秀"\n       },\n       {\n        "n": "情感",\n        "v": "情感"\n       },\n       {\n        "n": "访谈",\n        "v": "访谈"\n       },\n       {\n        "n": "播报",\n        "v": "播报"\n       },\n       {\n        "n": "旅游",\n        "v": "旅游"\n       },\n       {\n        "n": "音乐",\n        "v": "音乐"\n       },\n       {\n        "n": "美食",\n        "v": "美食"\n       },\n       {\n        "n": "纪实",\n        "v": "纪实"\n       },\n       {\n        "n": "曲艺",\n        "v": "曲艺"\n       },\n       {\n        "n": "生活",\n        "v": "生活"\n       },\n       {\n        "n": "游戏互动",\n        "v": "游戏互动"\n       },\n       {\n        "n": "财经",\n        "v": "财经"\n       },\n       {\n        "n": "求职",\n        "v": "求职"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "内地",\n        "v": "内地"\n       },\n       {\n        "n": "港台",\n        "v": "港台"\n       },\n       {\n        "n": "日韩",\n        "v": "日韩"\n       },\n       {\n        "n": "欧美",\n        "v": "欧美"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "动漫": [\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "短剧": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "重生民国",\n        "v": "重生民国"\n       },\n       {\n        "n": "穿越年代",\n        "v": "穿越年代"\n       },\n       {\n        "n": "现代言情",\n        "v": "现代言情"\n       },\n       {\n        "n": "反转爽文",\n        "v": "反转爽文"\n       },\n       {\n        "n": "女恋总裁",\n        "v": "女恋总裁"\n       },\n       {\n        "n": "闪婚离婚",\n        "v": "闪婚离婚"\n       },\n       {\n        "n": "都市脑洞",\n        "v": "都市脑洞"\n       },\n       {\n        "n": "古装仙侠",\n        "v": "古装仙侠"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ]\n   }\n  },\n  "homeVideoContent": {\n   "list": "$.list"\n  },\n  "categoryContent": {\n   "steps": [\n    {\n     "path": "/filter/vod?type_name={tid}&page={pg}",\n     "method": "get"\n    }\n   ],\n   "resp": [\n    "list",\n    "page",\n    "pagecount",\n    "limit",\n    "total"\n   ],\n   "list": "$.list"\n  },\n  "detailContent": {\n   "resp": [\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_remarks",\n    "vod_year",\n    "vod_area",\n    "vod_actor",\n    "vod_director",\n    "vod_content",\n    "vod_play_from",\n    "vod_play_url"\n   ],\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks",\n    "vod_year": "vod_year",\n    "vod_area": "vod_area",\n    "vod_actor": "vod_actor",\n    "vod_director": "vod_director",\n    "vod_content": "vod_content"\n   }\n  },\n  "playerContent": {\n   "steps": [\n    {\n     "path": "http",\n     "method": "get"\n    },\n    {\n     "path": "/play/",\n     "method": "get"\n    }\n   ],\n   "resp": [\n    "url",\n    "header",\n    "parse",\n    "Referer"\n   ],\n   "url": "$.url"\n  },\n  "searchContent": {\n   "list": "$.list"\n  }\n },\n "conf": {\n  "paths": 100,\n  "fields": 0,\n  "crypto": 0,\n  "classes": 90,\n  "filters": 85,\n  "map": 80\n },\n "todo": [\n  "没找到 RSA 公钥：如果源要发加密包，得手工补",\n  "没找到 RSA 私钥：回包若是加密的，解不开",\n  "playerContent 有 2 个请求，字段归属按路径归段，需人核一次",\n  "域名取自 dex 常量（探针未拿到 JSON，按 hosts 原序（已剔除像静态页的候选））：http://122.228.193.211:18008, http://43.240.158.154:18004"\n ],\n "bases": [\n  "http://122.228.193.211:18008",\n  "http://43.240.158.154:18004"\n ]\n}')
+SPEC = json.loads('{\n "name": "Siyuan4K",\n "cls": "Lcom/github/catvod/spider/Siyuan4K;",\n "family": "form-plain",\n "ua": "",\n "base_from": "dex.host",\n "auth": {},\n "crypto": {\n  "cipher": "",\n  "mode": "",\n  "pad": "",\n  "rsa": "",\n  "digest": "",\n  "pub": "",\n  "priv": "",\n  "salt": "",\n  "hex_upper": false\n },\n "header": {\n  "lang": "zh_cn",\n  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",\n  "Accept": "application/json",\n  "X-Client": "8f3d2a1c7b6e5d4c9a0b1f2e3d4c5b6a",\n  "web-sign": "ddtvf65f3a83d6d9ad6f"\n },\n "entries": {\n  "homeContent": {\n   "static": true,\n   "resp": [\n    "class",\n    "filters",\n    "list"\n   ],\n   "classes": [\n    [\n     "20",\n     "电影"\n    ],\n    [\n     "21",\n     "剧集"\n    ],\n    [\n     "22",\n     "综艺"\n    ],\n    [\n     "23",\n     "动漫"\n    ],\n    [\n     "24",\n     "短剧"\n    ],\n    [\n     "26",\n     "漫剧"\n    ]\n   ],\n   "filters": {\n    "20": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "喜剧",\n        "v": "喜剧"\n       },\n       {\n        "n": "爱情",\n        "v": "爱情"\n       },\n       {\n        "n": "恐怖",\n        "v": "恐怖"\n       },\n       {\n        "n": "动作",\n        "v": "动作"\n       },\n       {\n        "n": "科幻",\n        "v": "科幻"\n       },\n       {\n        "n": "剧情",\n        "v": "剧情"\n       },\n       {\n        "n": "战争",\n        "v": "战争"\n       },\n       {\n        "n": "警匪",\n        "v": "警匪"\n       },\n       {\n        "n": "犯罪",\n        "v": "犯罪"\n       },\n       {\n        "n": "动画",\n        "v": "动画"\n       },\n       {\n        "n": "奇幻",\n        "v": "奇幻"\n       },\n       {\n        "n": "武侠",\n        "v": "武侠"\n       },\n       {\n        "n": "冒险",\n        "v": "冒险"\n       },\n       {\n        "n": "枪战",\n        "v": "枪战"\n       },\n       {\n        "n": "悬疑",\n        "v": "悬疑"\n       },\n       {\n        "n": "惊悚",\n        "v": "惊悚"\n       },\n       {\n        "n": "经典",\n        "v": "经典"\n       },\n       {\n        "n": "青春",\n        "v": "青春"\n       },\n       {\n        "n": "文艺",\n        "v": "文艺"\n       },\n       {\n        "n": "微电影",\n        "v": "微电影"\n       },\n       {\n        "n": "古装",\n        "v": "古装"\n       },\n       {\n        "n": "历史",\n        "v": "历史"\n       },\n       {\n        "n": "运动",\n        "v": "运动"\n       },\n       {\n        "n": "农村",\n        "v": "农村"\n       },\n       {\n        "n": "儿童",\n        "v": "儿童"\n       },\n       {\n        "n": "网络电影",\n        "v": "网络电影"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "大陆",\n        "v": "大陆"\n       },\n       {\n        "n": "香港",\n        "v": "香港"\n       },\n       {\n        "n": "台湾",\n        "v": "台湾"\n       },\n       {\n        "n": "美国",\n        "v": "美国"\n       },\n       {\n        "n": "法国",\n        "v": "法国"\n       },\n       {\n        "n": "英国",\n        "v": "英国"\n       },\n       {\n        "n": "日本",\n        "v": "日本"\n       },\n       {\n        "n": "韩国",\n        "v": "韩国"\n       },\n       {\n        "n": "德国",\n        "v": "德国"\n       },\n       {\n        "n": "泰国",\n        "v": "泰国"\n       },\n       {\n        "n": "印度",\n        "v": "印度"\n       },\n       {\n        "n": "意大利",\n        "v": "意大利"\n       },\n       {\n        "n": "西班牙",\n        "v": "西班牙"\n       },\n       {\n        "n": "加拿大",\n        "v": "加拿大"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "法语",\n        "v": "法语"\n       },\n       {\n        "n": "德语",\n        "v": "德语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "21": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "古装",\n        "v": "古装"\n       },\n       {\n        "n": "战争",\n        "v": "战争"\n       },\n       {\n        "n": "青春",\n        "v": "青春"\n       },\n       {\n        "n": "偶像",\n        "v": "偶像"\n       },\n       {\n        "n": "喜剧",\n        "v": "喜剧"\n       },\n       {\n        "n": "家庭",\n        "v": "家庭"\n       },\n       {\n        "n": "犯罪",\n        "v": "犯罪"\n       },\n       {\n        "n": "动作",\n        "v": "动作"\n       },\n       {\n        "n": "奇幻",\n        "v": "奇幻"\n       },\n       {\n        "n": "剧情",\n        "v": "剧情"\n       },\n       {\n        "n": "历史",\n        "v": "历史"\n       },\n       {\n        "n": "经典",\n        "v": "经典"\n       },\n       {\n        "n": "乡村",\n        "v": "乡村"\n       },\n       {\n        "n": "情景",\n        "v": "情景"\n       },\n       {\n        "n": "商战",\n        "v": "商战"\n       },\n       {\n        "n": "网剧",\n        "v": "网剧"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "内地",\n        "v": "内地"\n       },\n       {\n        "n": "韩国",\n        "v": "韩国"\n       },\n       {\n        "n": "香港",\n        "v": "香港"\n       },\n       {\n        "n": "台湾",\n        "v": "台湾"\n       },\n       {\n        "n": "日本",\n        "v": "日本"\n       },\n       {\n        "n": "美国",\n        "v": "美国"\n       },\n       {\n        "n": "泰国",\n        "v": "泰国"\n       },\n       {\n        "n": "英国",\n        "v": "英国"\n       },\n       {\n        "n": "新加坡",\n        "v": "新加坡"\n       },\n       {\n        "n": "其他",\n        "v": "其他"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       },\n       {\n        "n": "2009",\n        "v": "2009"\n       },\n       {\n        "n": "2008",\n        "v": "2008"\n       },\n       {\n        "n": "2007",\n        "v": "2007"\n       },\n       {\n        "n": "2006",\n        "v": "2006"\n       },\n       {\n        "n": "2005",\n        "v": "2005"\n       },\n       {\n        "n": "2004",\n        "v": "2004"\n       },\n       {\n        "n": "2003",\n        "v": "2003"\n       },\n       {\n        "n": "2002",\n        "v": "2002"\n       },\n       {\n        "n": "2001",\n        "v": "2001"\n       },\n       {\n        "n": "2000",\n        "v": "2000"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "22": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "选秀",\n        "v": "选秀"\n       },\n       {\n        "n": "情感",\n        "v": "情感"\n       },\n       {\n        "n": "访谈",\n        "v": "访谈"\n       },\n       {\n        "n": "播报",\n        "v": "播报"\n       },\n       {\n        "n": "旅游",\n        "v": "旅游"\n       },\n       {\n        "n": "音乐",\n        "v": "音乐"\n       },\n       {\n        "n": "美食",\n        "v": "美食"\n       },\n       {\n        "n": "纪实",\n        "v": "纪实"\n       },\n       {\n        "n": "曲艺",\n        "v": "曲艺"\n       },\n       {\n        "n": "生活",\n        "v": "生活"\n       },\n       {\n        "n": "游戏互动",\n        "v": "游戏互动"\n       },\n       {\n        "n": "财经",\n        "v": "财经"\n       },\n       {\n        "n": "求职",\n        "v": "求职"\n       }\n      ]\n     },\n     {\n      "key": "area",\n      "name": "地区",\n      "value": [\n       {\n        "n": "内地",\n        "v": "内地"\n       },\n       {\n        "n": "港台",\n        "v": "港台"\n       },\n       {\n        "n": "日韩",\n        "v": "日韩"\n       },\n       {\n        "n": "欧美",\n        "v": "欧美"\n       }\n      ]\n     },\n     {\n      "key": "lang",\n      "name": "语言",\n      "value": [\n       {\n        "n": "国语",\n        "v": "国语"\n       },\n       {\n        "n": "英语",\n        "v": "英语"\n       },\n       {\n        "n": "粤语",\n        "v": "粤语"\n       },\n       {\n        "n": "闽南语",\n        "v": "闽南语"\n       },\n       {\n        "n": "韩语",\n        "v": "韩语"\n       },\n       {\n        "n": "日语",\n        "v": "日语"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       },\n       {\n        "n": "2015",\n        "v": "2015"\n       },\n       {\n        "n": "2014",\n        "v": "2014"\n       },\n       {\n        "n": "2013",\n        "v": "2013"\n       },\n       {\n        "n": "2012",\n        "v": "2012"\n       },\n       {\n        "n": "2011",\n        "v": "2011"\n       },\n       {\n        "n": "2010",\n        "v": "2010"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "23": [\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ],\n    "24": [\n     {\n      "key": "class",\n      "name": "类型",\n      "value": [\n       {\n        "n": "重生民国",\n        "v": "重生民国"\n       },\n       {\n        "n": "穿越年代",\n        "v": "穿越年代"\n       },\n       {\n        "n": "现代言情",\n        "v": "现代言情"\n       },\n       {\n        "n": "反转爽文",\n        "v": "反转爽文"\n       },\n       {\n        "n": "女恋总裁",\n        "v": "女恋总裁"\n       },\n       {\n        "n": "闪婚离婚",\n        "v": "闪婚离婚"\n       },\n       {\n        "n": "都市脑洞",\n        "v": "都市脑洞"\n       },\n       {\n        "n": "古装仙侠",\n        "v": "古装仙侠"\n       },\n       {\n        "n": "其它",\n        "v": "其它"\n       }\n      ]\n     },\n     {\n      "key": "year",\n      "name": "年份",\n      "value": [\n       {\n        "n": "2026",\n        "v": "2026"\n       },\n       {\n        "n": "2025",\n        "v": "2025"\n       },\n       {\n        "n": "2024",\n        "v": "2024"\n       },\n       {\n        "n": "2023",\n        "v": "2023"\n       },\n       {\n        "n": "2022",\n        "v": "2022"\n       },\n       {\n        "n": "2021",\n        "v": "2021"\n       },\n       {\n        "n": "2020",\n        "v": "2020"\n       },\n       {\n        "n": "2019",\n        "v": "2019"\n       },\n       {\n        "n": "2018",\n        "v": "2018"\n       },\n       {\n        "n": "2017",\n        "v": "2017"\n       },\n       {\n        "n": "2016",\n        "v": "2016"\n       }\n      ]\n     },\n     {\n      "key": "extend_sort",\n      "name": "排序",\n      "value": [\n       {\n        "n": "最新",\n        "v": "最新"\n       },\n       {\n        "n": "最热",\n        "v": "最热"\n       },\n       {\n        "n": "好评",\n        "v": "好评"\n       }\n      ]\n     }\n    ]\n   }\n  },\n  "homeVideoContent": {\n   "list": "$.list"\n  },\n  "categoryContent": {\n   "steps": [\n    {\n     "path": "/api.php/web/filter/vod?type_name={tid}&page={pg}",\n     "method": "get"\n    }\n   ],\n   "resp": [\n    "list",\n    "page",\n    "pagecount",\n    "limit",\n    "total"\n   ],\n   "list": "$.list"\n  },\n  "detailContent": {\n   "resp": [\n    "vod_id",\n    "vod_name",\n    "vod_pic",\n    "vod_remarks",\n    "vod_year",\n    "vod_area",\n    "vod_actor",\n    "vod_director",\n    "vod_content",\n    "vod_play_from",\n    "vod_play_url"\n   ],\n   "map": {\n    "vod_id": "vod_id",\n    "vod_name": "vod_name",\n    "vod_pic": "vod_pic",\n    "vod_remarks": "vod_remarks",\n    "vod_year": "vod_year",\n    "vod_area": "vod_area",\n    "vod_actor": "vod_actor",\n    "vod_director": "vod_director",\n    "vod_content": "vod_content"\n   }\n  },\n  "playerContent": {\n   "steps": [\n    {\n     "path": "http",\n     "method": "get"\n    },\n    {\n     "path": "/api.php/web/play/",\n     "method": "get"\n    }\n   ],\n   "resp": [\n    "url",\n    "header",\n    "parse",\n    "Referer"\n   ],\n   "url": "$.url"\n  },\n  "searchContent": {\n   "list": "$.list"\n  }\n },\n "conf": {\n  "paths": 100,\n  "fields": 0,\n  "crypto": 0,\n  "classes": 90,\n  "filters": 85,\n  "map": 80\n },\n "todo": [\n  "没找到 RSA 公钥：如果源要发加密包，得手工补",\n  "没找到 RSA 私钥：回包若是加密的，解不开",\n  "playerContent 有 2 个请求，字段归属按路径归段，需人核一次",\n  "域名取自 dex 常量（内部类客户端宿主优先）：https://323433ssdfd.top, http://122.228.193.199:30399, http://122.228.193.211:18008"\n ],\n "a3": {\n  "tiers": {\n   "天堂": {\n    "host": "http://122.228.193.211:18008",\n    "site": "https://dyttandroid04-1372779881.cos.ap-shanghai.myqcloud.com/app_dyttandroid.txt",\n    "dataKey": "D2KREWRIBVNAUJJYEDL4VFHOY2Q0PQ==",\n    "pkg": "com.dytiantang.one",\n    "appName": "电影天堂",\n    "version": "3.0.0.7",\n    "decrypt": 0\n   },\n   "华谊": {\n    "host": "http://43.240.158.154:18004",\n    "site": "https://1851089669.cdn.123clouddisk.com/1851089669/44107727",\n    "dataKey": "V04XQZNYRWN6T0JODZFIAG5CTZB3PT0=",\n    "pkg": "com.lxf.sncgtzxyx",\n    "appName": "华谊",\n    "version": "6.0.0.1",\n    "decrypt": 0\n   },\n   "苹果": {\n    "host": "http://122.228.193.211:18008",\n    "site": "https://xpgandroid03-1372779881.cos.ap-beijing.myqcloud.com/app_xpg_android.txt",\n    "dataKey": "S0VNDTJHOFHHCNMRAW5IV2TOS2PBPQ==",\n    "pkg": "com.juechufsh.android.xpg1",\n    "appName": "小苹果",\n    "version": "1.0.0.3",\n    "decrypt": 0\n   }\n  },\n  "default": "天堂",\n  "pub": "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCr8SzZhjYy+rsya1K09t8d2K50pWFoBkgUqMpKOiW+3IEVKd4eTdvg9RSOjQ82kypL6R9BnsmrS1V8s4PVDwjQbUtYhTPPC9Hz16qY7rpD6m0d2vr09/UpWQ5uOy9PR0QTrsioveZ+DIe9jc3C+zBCu/kZSY/R8stwJoiitki3gwIDAQAB",\n  "div": "OC1A06E197EF10CF3F6058CA7A803B5E",\n  "cbc": "ed5fdsgucxumegqa",\n  "zone": "/api/v5/find/app/zone",\n  "list": "/api/proto/v5/drama/category",\n  "cats": "/api/v3/drama/getCategory?orderBy=type_id",\n  "f_id": 3,\n  "f_name": 5,\n  "f_pic": 2,\n  "f_remarks": 13,\n  "kv": {\n   "pagesize": "21",\n   "vodOrderBy": "最新",\n   "typeId1": "{tid}",\n   "page": "{pg}"\n  },\n  "detail": {\n   "ok": true,\n   "num": 29,\n   "map": {\n    "vod_name": 9,\n    "vod_pic": 8,\n    "vod_remarks": 26,\n    "vod_year": 18,\n    "vod_area": 1,\n    "vod_actor": 25,\n    "vod_director": 12,\n    "vod_content": 6\n   },\n   "ep": [\n    10,\n    9,\n    9,\n    4,\n    3,\n    2\n   ]\n  },\n  "detail_path": "/api/proto/v5/drama/getDetail",\n  "play_path": "/api/proto/v5/videoUsableUrl",\n  "search_path": "/api/proto/v5/drama/search"\n },\n "bases": [\n  "https://323433ssdfd.top",\n  "http://122.228.193.199:30399",\n  "http://122.228.193.211:18008"\n ]\n}')
 
 # 默认 ext（TVBox 配置里可以不给，给了就以配置为准）
 EXT_DEFAULT = json.loads('{}')
@@ -599,6 +715,7 @@ class Spider(object):
         self.ext = {}
         self.ready = False
         self.last_error = ''
+        self.a3 = {}
 
     # ---------------------------------------------------------- 框架接口
 
@@ -639,7 +756,12 @@ class Spider(object):
                 if u not in cands:
                     cands.append(u)
         self._bases = ([self.base] if self.base else []) + [u for u in cands if u != self.base]
-        if not self.base:
+        # A3 支自带宿主（档位表 + 远端配置），不依赖 base，所以放在 base 判空之前
+        try:
+            self._a3_boot()
+        except Exception:
+            self.a3 = {}
+        if not self.base and not self._a3_live():
             self.last_error = '没有可用域名（ext.site 为空且 SPEC.bases 为空）'
             return
         try:
@@ -858,6 +980,17 @@ class Spider(object):
     # ---------------------------------------------------------- 六个入口
 
     def homeContent(self, filter=False):
+        if self._a3_live():
+            try:
+                cls = self._a3_cats()
+            except Exception:
+                cls = []
+            if cls:
+                out = {'class': cls}
+                flt = self._a3_filters()
+                if filter and flt:
+                    out['filters'] = flt
+                return _D(out, ensure_ascii=False)
         item = (SPEC.get('entries') or {}).get('homeContent') or {}
         out = {}
         classes = [{'type_id': a, 'type_name': b} for a, b in (item.get('classes') or [])]
@@ -876,6 +1009,8 @@ class Spider(object):
                 if item else _D({'list': []})
 
     def categoryContent(self, tid, pg, filter=False, extend=None):
+        if self._a3_live():
+            return self._a3_category(tid, pg, extend)
         try:
             lst = self._list('categoryContent', {'tid': str(tid), 'pg': str(pg)})
         except Exception as e:
@@ -886,6 +1021,8 @@ class Spider(object):
                            'limit': 90, 'total': 999999}, ensure_ascii=False)
 
     def searchContent(self, key, quick=False):
+        if self._a3_live():
+            return self._a3_search(key, 1)
         try:
             lst = self._list('searchContent', {'key': key})
         except Exception as e:
@@ -894,6 +1031,8 @@ class Spider(object):
         return _D({'list': lst}, ensure_ascii=False)
 
     def detailContent(self, ids):
+        if self._a3_live():
+            return self._a3_detail(str(ids[0] if isinstance(ids, (list, tuple)) else ids))
         item = (SPEC.get('entries') or {}).get('detailContent') or {}
         vid = str(ids[0] if isinstance(ids, (list, tuple)) else ids)
         steps = item.get('steps') or []
@@ -938,6 +1077,8 @@ class Spider(object):
         return _D({'list': [v]}, ensure_ascii=False)
 
     def playerContent(self, flag, pid, vipFlags=None):
+        if self._a3_live() and pid:
+            return self._a3_play(flag, pid)
         item = (SPEC.get('entries') or {}).get('playerContent') or {}
         step = (item.get('steps') or [{}])[0]
         try:
@@ -959,3 +1100,299 @@ class Spider(object):
         if item.get('header'):
             out['header'] = json.dumps(item['header'], ensure_ascii=False)
         return _D(out, ensure_ascii=False)
+
+    # ---------------------------------------------------------- A3 签名 protobuf 支
+    # 这一类源在 jar 里藏了第二条通道：`configure()` 把档位表里的凭据塞进父类，
+    # 请求走「公共参数签名头 + protobuf 体」，字面量那条只是备用明文支。
+    # 本段只在 SPEC 里有 a3 段时生效；没有就是死代码，不影响别的源。
+
+    def _a3_live(self):
+        return bool((SPEC.get('a3') or {}).get('tiers'))
+
+    def _a3_boot(self):
+        cfg = SPEC.get('a3') or {}
+        tiers = cfg.get('tiers') or {}
+        name = str(self.ext.get('name') or self.ext.get('src') or cfg.get('default') or '')
+        t = tiers.get(name) or tiers.get(cfg.get('default')) or {}
+        self.a3 = {
+            'host': str(self.ext.get('host') or t.get('host') or '').rstrip('/'),
+            'site': str(self.ext.get('site') or t.get('site') or ''),
+            'dk': t.get('dataKey') or '',
+            'pkg': t.get('pkg') or '',
+            'app': t.get('appName') or '',
+            'ver': t.get('version') or '',
+            'sec': '',
+            'done': False,
+        }
+        return bool(self.a3.get('host'))
+
+    def _a3_params(self):
+        a = self.a3
+        udid = str(self.ext.get('udid') or '').strip()
+        if not udid:
+            udid = ''.join(random.choice('0123456789abcdef') for _ in range(32))
+        ver = a.get('ver') or ''
+        return {
+            'country': 'CN', 'vName': ver, 'cpuId': 'MT6893Z%2FCZA', 'young': 0,
+            'facturer': 'OnePlus', 'pkg': a.get('pkg') or '', 'uuid': udid,
+            'resolution': '1080x2272', 'mac': '02%3A00%3A00%3A00%3A00%3A00', 'abid': '397',
+            'model': 'PJX110', 'plat': 'android', 'udid': udid, 'dpi': '440', 'net': '1',
+            'lang': 'zh', 'brand': 'OnePlus', 'density': '2.75', 'appName': a.get('app') or '',
+            'cpu': 'arm64-v8a', 'chid': '10000', 'carrier': '%E8%81%94%E9%80%9A',
+            '_vOsCode': '36', 'vOs': '16', 'v': 1, 'tenantId': '',
+            'vApp': ver.replace('.', ''), 'device': 0, 'androidID': udid,
+        }
+
+    def _a3_head(self, pk=''):
+        import time as _t
+        cfg = SPEC.get('a3') or {}
+        ts = int(_t.time() * 1000)
+        r16 = randstr(16)
+        p = self._a3_params()
+        try:
+            p['sig'] = rsa_enc_b64(pk or cfg.get('pub') or '',
+                                   str(ts) + r16 + (self.a3.get('ver') or '').replace('.', ''))
+        except Exception:
+            p['sig'] = ''
+        e = ''
+        try:
+            e = b64e(aes_ecb_enc(cfg.get('div') or '', str(ts) + r16))
+        except Exception:
+            pass
+        p['random_str'] = r16
+        p['timestamp'] = ts
+        p['sig2'] = e[:8]
+        p['sig3'] = e[8:] if len(e) > 8 else ''
+        pp = ''
+        try:
+            k = cfg.get('cbc') or ''
+            pp = hex_lo(aes_cbc_enc(k, k, json.dumps(p, separators=(',', ':'), ensure_ascii=False)))
+        except Exception:
+            pass
+        return {'User-Agent': 'okhttp/3.12.1', 'Accept': 'application/x-protobuf',
+                'Content-Type': 'application/x-protobuf', 'Cache-Control': 'no-cache',
+                'publicParams': json.dumps({'paramsData': pp}, separators=(',', ':'))}
+
+    def _a3_body(self, kv):
+        import time as _t
+        ts = int(_t.time() * 1000)
+        r8 = randstr(8)
+        r20 = randstr(20)
+        qs = '&'.join('%s=%s' % (k, v) for k, v in kv.items() if v not in (None, ''))
+        try:
+            full = r8 + b64e(aes_ecb_enc(self.a3.get('dk') or '', qs + str(ts)))
+        except Exception:
+            full = r8
+        cut = min(20, len(full))
+        return b''.join([pb_bytes(1, full[:cut]), pb_bytes(2, full[cut:]),
+                         pb_bytes(3, r20), pb_int(4, ts), pb_bytes(5, r8)])
+
+    def _a3_ready(self):
+        if self.a3.get('done'):
+            return
+        self.a3['done'] = True
+        site = self.a3.get('site') or ''
+        if site:
+            try:
+                _st, tx = http(site, 'GET', None, {}, 10)
+                d = json.loads(tx)
+                dom = str(d.get('domain') or d.get('url') or d.get('api') or '')
+                if dom.lower().startswith('http'):
+                    self.a3['host'] = dom.rstrip('/')
+            except Exception:
+                pass
+        cfg = SPEC.get('a3') or {}
+        zone = cfg.get('zone') or ''
+        if not zone:
+            return
+        try:
+            import time as _t
+            ts = int(_t.time() * 1000)
+            r16 = randstr(16)
+            sig = rsa_enc_b64(cfg.get('pub') or '', str(ts) + r16)
+            body = b''.join([pb_int(1, ts), pb_bytes(2, sig), pb_bytes(3, r16),
+                             pb_bytes(4, r16), pb_bytes(5, randstr(16))])
+            _st, raw = http_bytes(self.a3['host'] + zone, 'POST', body, self._a3_head())
+            if pb_code(raw) == 200:
+                inner = {n: v for n, w, v in pb_parse(pb_data(raw)) if w == 2}
+                self.a3['sec'] = ''.join(inner.get(k, b'').decode('utf-8', 'ignore')
+                                         for k in (1, 3, 4, 5))
+        except Exception:
+            pass
+
+    def _a3_cats(self):
+        cfg = SPEC.get('a3') or {}
+        path = cfg.get('cats') or ''
+        if not path:
+            return []
+        self._a3_ready()
+        h = self._a3_head(self.a3.get('sec') or '')
+        h['Accept'] = 'application/json'
+        u = (self.a3.get('host') or '') + path
+        if '?' not in path:
+            u += '?orderBy=type_id'
+        _st, tx = http(u, 'GET', None, h, 15)
+        d = json.loads(tx)
+        out = []
+        for it in (d.get('data') or []):
+            nm = str(it.get('name') or '').strip()
+            if not nm or '公告' in nm:
+                continue
+            out.append({'type_id': str(it.get('id')), 'type_name': nm})
+        return out
+
+    def _a3_filters(self):
+        vals = (SPEC.get('a3') or {}).get('filter_vals') or {}
+        out = {}
+        for k, lst in vals.items():
+            out[k] = [{'n': v, 'v': v} for v in lst if str(v).strip()]
+        return out
+
+    def _a3_list(self, tid, pg):
+        cfg = SPEC.get('a3') or {}
+        kv = {}
+        for k, v in (cfg.get('kv') or {}).items():
+            kv[k] = str(v).replace('{tid}', str(tid)).replace('{pg}', str(pg or 1))
+        return self._a3_items(self._a3_pbpost(cfg.get('list') or '', kv))
+
+    def _a3_category(self, tid, pg, extend=None):
+        try:
+            lst = self._a3_list(tid, pg)
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)}, ensure_ascii=False)
+        n = int(pg or 1)
+        return _D({'list': lst, 'page': n,
+                   'pagecount': n + (1 if len(lst) >= 20 else 0),
+                   'limit': 21, 'total': len(lst)}, ensure_ascii=False)
+
+
+    def _a3_pbpost(self, path, kv):
+        self._a3_ready()
+        _st, raw = http_bytes((self.a3.get('host') or '') + (path or ''), 'POST',
+                              self._a3_body(kv),
+                              self._a3_head(self.a3.get('sec') or ''))
+        code = pb_code(raw)
+        if code != 200:
+            raise IOError('code=%s' % code)
+        return pb_data(raw)
+
+    def _a3_s(self, fm, num):
+        v = fm.get(num)
+        if isinstance(v, bytes):
+            v = v.decode('utf-8', 'ignore')
+        return str(v) if v is not None else ''
+
+    def _a3_detail(self, vid):
+        import re as _re
+        cfg = SPEC.get('a3') or {}
+        d = cfg.get('detail') or {}
+        try:
+            raw = self._a3_pbpost(cfg.get('detail_path') or '', {'id': vid})
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)}, ensure_ascii=False)
+        # 详情字段在**顶层**（jar 里是遍历顶层 List 建 num→值 的表），不在某个块内
+        top = {a: c for a, w, c in pb_parse(raw) if w == 2}
+        mp = d.get('map') or {}
+        ep = d.get('ep') or [10, 9, 9, 4, 3, 2]
+        froms, urls, order = {}, {}, []
+        for n, w, v in pb_parse(raw):
+            if n != (d.get('num') or 29) or w != 2 or not v:
+                continue
+            fm = {a: c for a, _w, c in pb_parse(v)}
+            name = self._a3_s(fm, ep[0]) or self._a3_s(fm, ep[1]) or '默认'
+            frm = self._a3_s(fm, ep[2]) or name
+            link = self._a3_s(fm, ep[3]).strip()
+            if not link:
+                continue
+            tag = self._a3_s(fm, ep[4]) or self._a3_s(fm, ep[5]) or '正片'
+            # 集地址一律包成 ticket（换链器要的是「来源+地址」成对），
+            # 直链与私有协议都由 `/videoUsableUrl` 统一换，避免按后缀猜类型
+            link = b64e(json.dumps({'vodPlayFrom': frm, 'playUrl': link},
+                                   separators=(',', ':')).encode('utf-8'))
+            if name not in froms:
+                froms[name] = []
+                order.append(name)
+            froms[name].append(tag + '$' + link)
+        pic = self._a3_s(top, mp.get('vod_pic', 8)) or self._a3_s(top, 2)
+        m = _re.search(r'https?://[^\x00-\x20"\\]+', pic)
+        body = self._a3_s(top, mp.get('vod_content', 6)) or \
+            _re.sub(r'<[^>]+>', '', self._a3_s(top, mp.get('vod_content', 7)))
+        v = {
+            'vod_id': vid,
+            'vod_name': self._a3_s(top, mp.get('vod_name', 9)),
+            'vod_pic': m.group(0) if m else '',
+            'vod_remarks': self._a3_s(top, mp.get('vod_remarks', 26)),
+            'vod_year': self._a3_s(top, mp.get('vod_year', 18)),
+            'vod_area': self._a3_s(top, mp.get('vod_area', 1)),
+            'vod_actor': self._a3_s(top, mp.get('vod_actor', 25)),
+            'vod_director': self._a3_s(top, mp.get('vod_director', 12)),
+            'vod_content': _re.sub(r'<[^>]+>', '', body).strip(),
+            'vod_play_from': '$$$'.join(order),
+            'vod_play_url': '$$$'.join('#'.join(froms[k]) for k in order),
+        }
+        return _D({'list': [v]}, ensure_ascii=False)
+
+    def _a3_play(self, flag, pid):
+        import re as _re
+        cfg = SPEC.get('a3') or {}
+        pid = str(pid).strip()
+        if _re.search(r'^https?://', pid):
+            return _D({'parse': 0, 'url': pid, 'header': {}}, ensure_ascii=False)
+        try:
+            obj = json.loads(b64d(pid).decode('utf-8', 'ignore'))
+        except Exception:
+            return _D({'parse': 0, 'url': pid, 'header': {}}, ensure_ascii=False)
+        kv = {'vodPlayFrom': str(obj.get('vodPlayFrom') or ''),
+              'playUrl': str(obj.get('playUrl') or pid)}
+        try:
+            raw = self._a3_pbpost(cfg.get('play_path') or '', kv)
+        except Exception:
+            return _D({'parse': 0, 'url': kv['playUrl'], 'header': {}}, ensure_ascii=False)
+        url = ''
+        for n, w, v in pb_parse(raw):
+            if n == 1 and w == 2 and v:
+                url = v.decode('utf-8', 'ignore')
+                if url.startswith('http'):
+                    break
+        return _D({'parse': 0, 'url': url or kv['playUrl'], 'header': {}}, ensure_ascii=False)
+
+    def _a3_search(self, key, pg):
+        cfg = SPEC.get('a3') or {}
+        path = cfg.get('search_path') or ''
+        if not path:
+            return _D({'list': []}, ensure_ascii=False)
+        kv = {'searchKeys': str(key), 'page': str(pg or 1),
+              'pagesize': str((cfg.get('kv') or {}).get('pagesize') or 21)}
+        try:
+            raw = self._a3_pbpost(path, kv)
+        except Exception as e:
+            return _D({'list': [], 'msg': '%s: %s' % (type(e).__name__, e)}, ensure_ascii=False)
+        return _D({'list': self._a3_items(raw)}, ensure_ascii=False)
+
+    def _a3_items(self, raw):
+        import re as _re
+        cfg = SPEC.get('a3') or {}
+        fi, fn = cfg.get('f_id') or 3, cfg.get('f_name') or 5
+        fp, fr = cfg.get('f_pic'), cfg.get('f_remarks')
+        out = []
+        for n, w, v in pb_parse(raw):
+            if n != 1 or w != 2 or not v:
+                continue
+            f = {a: c for a, _w, c in pb_parse(v)}
+            vid, nm = f.get(fi), f.get(fn)
+            if isinstance(nm, bytes):
+                nm = nm.decode('utf-8', 'ignore')
+            if vid is None or not nm:
+                continue
+            pic = f.get(fp) if fp else b''
+            if isinstance(pic, bytes):
+                pic = pic.decode('utf-8', 'ignore')
+            m = _re.search(r'https?://[^\x00-\x20"\\]+', pic or '')
+            rm = f.get(fr) if fr else b''
+            if isinstance(rm, bytes):
+                rm = rm.decode('utf-8', 'ignore')
+            out.append({'vod_id': str(vid), 'vod_name': nm,
+                        'vod_pic': m.group(0) if m else '',
+                        'vod_remarks': rm or ''})
+        return out
+
