@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Siyuan4K（csp_Lcom/github/catvod/spider/Siyuan4K;）—— 由 jarscan 自动生成
 
-    来源      spider-20261117c.jar#classes.dex
+    来源      spider-20261117c.jar#classes.dex1
     族        form-plain
     置信度    paths 100% / fields 0% / crypto 0% / classes 90% / filters 85% / map 80%
     待核      没找到 RSA 公钥：如果源要发加密包，得手工补；没找到 RSA 私钥：回包若是加密的，解不开；playerContent 有 2 个请求，字段归属按路径归段，需人核一次；域名取自 dex 常量（内部类客户端宿主优先）：https://323433ssdfd.top, http://122.228.193.199:30399, http://122.228.193.211:18008
