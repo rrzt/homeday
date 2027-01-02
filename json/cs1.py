@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.23）
+"""MiaokanXSJ —— tvtool 解析 JAR 还原器生成（0.25.25）
 
 形态        A5：AES 信封 + 登录态 + 自定义 JSON 动作
 来源 jar    666.jar
@@ -27,7 +27,27 @@
 线路全部不可播 —— jar 自己也是这么做的（详情页把候选线路全存起来，播放时按序试）。
 
 参数自证
-  （推导期没有记录自证项）
+  动作         init=init/login=appLogin/list=typeFilterVodList/detail=vodDetail/search=searchList/parse=vodParse
+  筛选项        area,class,lang,sort,year（各发一发实测能改变列表，共探测 6 次）
+  登录         appLogin，参数 password/user_name，账号/口令取自类常量候选（实测通过的那一组）
+  播放口径       先自己换（3.0s）→ 同集借 8 条（1.2s）→ 刷新票据 → 交壳；详情页零旁路请求
+  请求超时       http.timeout=8.0s
+
+可调参数（全在 SPEC 里，改值就行，不用动逻辑；改逻辑下次生成会被覆盖）
+  http.timeout       8      普通请求超时（秒）
+  play.timeout       3.0    单条线路换直链的服务端超时（秒）
+  play.conc          4      预热并发；站点限流就往下调
+  play.wait          4.0    单条线路最多等预热结果（秒）
+  play.budget        12.0   一部片所有线路共用的等待总预算（秒）
+  play.prewarm       False  详情页是否铺后台预热（默认关，睡眠站点别开）
+  play.prewarm_lines 0      开了预热时一部片最多预热多少条线路
+  play.alt           8      自己这条换不出时，同集最多借几条线路（jar 也是 8）
+  play.alt_timeout   1.2    借同集线路试一次的超时（秒）
+  play.alt_conc      4      同集候选一起起跑几路
+  play.wall          3.2    一次播放最多等多久（秒）
+  play.bad_ttl       120.0  一条线路换不出来先跳过多久（秒）
+  play.refresh       60.0   全失败时重取详情的冷却（秒）
+  play.server_parse  True   关掉=一律交壳，不自己换直链
 
 本文件由 tvtool 按「形态识别 + 实网校准」生成：动作名、参数名、响应键、字段名
 都是从真实响应里认出来的，不是按某个基准站写死的。换一个同形态的站点，改 SPEC 即可。
@@ -48,7 +68,7 @@ SPEC = {'kind': 'aescbc',
  'source': {'name': 'MiaokanXSJ',
             'class': 'Lcom/github/catvod/spider/MiaokanXSJ;',
             'jar': '666.jar',
-            'ver': '0.25.23'},
+            'ver': '0.25.25'},
  'host': 'http://mksp1080.top:1688/api.php/getappapi.index/',
  'aes': {'key': 'c60d88b2eep53za8', 'iv': 'key', 'mode': 'cbc', 'pad': 'pkcs7'},
  'wrap': 'data',
@@ -590,79 +610,194 @@ SPEC = {'kind': 'aescbc',
                                             ('1990', '1990')]},
                                  {'name': 'sort',
                                   'key': 'sort',
+                                  'items': [('最新', '最新'), ('最热', '最热'), ('最赞', '最赞')]}]},
+                     {'cat': '6',
+                      'groups': [{'name': 'class',
+                                  'key': 'class',
+                                  'items': [('真人剧', '真人剧'),
+                                            ('漫剧', '漫剧'),
+                                            ('AI剧', 'AI剧'),
+                                            ('逆袭', '逆袭'),
+                                            ('反转', '反转'),
+                                            ('职场婚恋', '职场婚恋'),
+                                            ('家庭', '家庭'),
+                                            ('都市脑洞', '都市脑洞'),
+                                            ('剧情', '剧情'),
+                                            ('都市日常', '都市日常'),
+                                            ('时空之旅', '时空之旅'),
+                                            ('古风', '古风'),
+                                            ('乡村', '乡村'),
+                                            ('青春', '青春'),
+                                            ('其他', '其他')]},
+                                 {'name': 'year',
+                                  'key': 'year',
+                                  'items': [('2027', '2027'),
+                                            ('2026', '2026'),
+                                            ('2025', '2025'),
+                                            ('2024', '2024'),
+                                            ('2023', '2023'),
+                                            ('2022', '2022'),
+                                            ('2021', '2021'),
+                                            ('2020', '2020'),
+                                            ('2019', '2019'),
+                                            ('2018', '2018'),
+                                            ('2017', '2017'),
+                                            ('2016', '2016'),
+                                            ('2015', '2015'),
+                                            ('2014', '2014'),
+                                            ('2013', '2013'),
+                                            ('2012', '2012'),
+                                            ('2011', '2011'),
+                                            ('2010', '2010'),
+                                            ('2009', '2009'),
+                                            ('2008', '2008'),
+                                            ('2007', '2007'),
+                                            ('2006', '2006'),
+                                            ('2005', '2005'),
+                                            ('2004', '2004'),
+                                            ('2003', '2003'),
+                                            ('2002', '2002'),
+                                            ('2001', '2001'),
+                                            ('2000', '2000'),
+                                            ('1999', '1999'),
+                                            ('1998', '1998'),
+                                            ('1997', '1997'),
+                                            ('1996', '1996'),
+                                            ('1995', '1995'),
+                                            ('1994', '1994'),
+                                            ('1993', '1993'),
+                                            ('1992', '1992'),
+                                            ('1991', '1991'),
+                                            ('1990', '1990')]},
+                                 {'name': 'sort',
+                                  'key': 'sort',
+                                  'items': [('最新', '最新'), ('最热', '最热'), ('最赞', '最赞')]}]},
+                     {'cat': '7',
+                      'groups': [{'name': 'lang',
+                                  'key': 'lang',
+                                  'items': [('国语', '国语'),
+                                            ('英语', '英语'),
+                                            ('粤语', '粤语'),
+                                            ('闽南语', '闽南语'),
+                                            ('韩语', '韩语'),
+                                            ('日语', '日语'),
+                                            ('泰语', '泰语'),
+                                            ('法语', '法语'),
+                                            ('德语', '德语'),
+                                            ('西班牙语', '西班牙语'),
+                                            ('俄语', '俄语'),
+                                            ('葡萄牙语', '葡萄牙语'),
+                                            ('阿拉伯语', '阿拉伯语'),
+                                            ('藏语', '藏语'),
+                                            ('维语', '维语'),
+                                            ('客家话', '客家话'),
+                                            ('台语', '台语'),
+                                            ('其他', '其他')]},
+                                 {'name': 'year',
+                                  'key': 'year',
+                                  'items': [('2027', '2027'),
+                                            ('2026', '2026'),
+                                            ('2025', '2025'),
+                                            ('2024', '2024'),
+                                            ('2023', '2023'),
+                                            ('2022', '2022'),
+                                            ('2021', '2021'),
+                                            ('2020', '2020'),
+                                            ('2019', '2019'),
+                                            ('2018', '2018'),
+                                            ('2017', '2017'),
+                                            ('2016', '2016'),
+                                            ('2015', '2015'),
+                                            ('2014', '2014'),
+                                            ('2013', '2013'),
+                                            ('2012', '2012'),
+                                            ('2011', '2011'),
+                                            ('2010', '2010'),
+                                            ('2009', '2009'),
+                                            ('2008', '2008'),
+                                            ('2007', '2007'),
+                                            ('2006', '2006'),
+                                            ('2005', '2005'),
+                                            ('2004', '2004'),
+                                            ('2003', '2003'),
+                                            ('2002', '2002'),
+                                            ('2001', '2001'),
+                                            ('2000', '2000'),
+                                            ('1999', '1999'),
+                                            ('1998', '1998'),
+                                            ('1997', '1997'),
+                                            ('1996', '1996'),
+                                            ('1995', '1995'),
+                                            ('1994', '1994'),
+                                            ('1993', '1993'),
+                                            ('1992', '1992'),
+                                            ('1991', '1991'),
+                                            ('1990', '1990')]},
+                                 {'name': 'sort',
+                                  'key': 'sort',
                                   'items': [('最新', '最新'), ('最热', '最热'), ('最赞', '最赞')]}]}]},
  'list': {'arr': 'recommend_list',
           'idparam': 'type_id',
           'pageparam': 'page',
           'limitparam': 'limit',
           'paging': {},
-          'filter_params': ['area', 'lang', 'year', 'class', 'order']},
+          'filter_params': ['area', 'class', 'lang', 'sort', 'year']},
  'detail': {'arr': 'vod_play_list', 'param': 'vod_id'},
  'search': {'arr': 'search_list', 'param': 'keywords'},
  'fields': {'id': 'vod_id',
             'name': 'vod_name',
             'pic': 'vod_pic',
-            'remarks': 'vod_remarks',
-            'actor': 'vod_actor',
-            'blurb': 'vod_blurb',
+            'actor': 'vod_blurb',
             'class': 'vod_class',
-            'year': 'vod_pubdate',
-            'area': 'vod_area',
-            'director': 'vod_director',
+            'remarks': 'vod_status',
+            'year': 'vod_year',
+            'blurb': 'vod_blurb',
             'score': 'vod_points'},
  'play': {'lines': [{'show': 'TX-4K',
-                     'name': '原声版',
+                     'name': '英语高清正片',
                      'mode': 'parse_key',
                      'p': '6c624e1269fce7d91d15d3f396719b0c',
-                     'u': 'https://v.qq.com/x/cover/mzc002005tvacdk/g41036yt32m.html',
-                     't': '503d5b6f3e5cc00c52660ae981671f10',
+                     'u': 'https://v.qq.com/x/cover/ncybspecufzln0z/v0012iaefh8.html',
+                     't': '639172f6e364ed2b4ebd990a6abff400',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
                                           'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
-                    {'show': '4K·Ck',
-                     'name': '正片',
+                    {'show': 'TX-4K',
+                     'name': '国语高清正片',
                      'mode': 'parse_key',
-                     'p': 'c40c07c43914ec73e9061bce472e7427',
-                     'u': 'CO4K_mL%2FRfnEyTql7s63sxLPLw1mTpAt%2Brz7orRrfKl1DI9jLVKskRxMai2eL74MqXHxamBJ3NihcnKok1QUoOGAm6g%3D%3D',
-                     't': '7bdcdea3a9e69fa208ede2baed64984f',
+                     'p': '6c624e1269fce7d91d15d3f396719b0c',
+                     'u': 'https://v.qq.com/x/cover/ncybspecufzln0z/z0020t62ioe.html',
+                     't': '6a3b5270cb93e873027248d68a0d82c8',
                      'ua': '',
-                     'hd': {'User-Agent': 'okhttp/3.10.0'},
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
-                    {'show': '4K·Ck',
-                     'name': '原片',
-                     'mode': 'parse_key',
-                     'p': 'c40c07c43914ec73e9061bce472e7427',
-                     'u': 'CO4K_mL%2FRfnEyTql7s63sxLPLw1mTpAt%2Brz7orRrfKl1DI9jLVKskRxMai2eL74MqXHxajNo6YENNGix4i9MjOOGrXP5V0Wha%2Bs0w02cfpXCTrzQ%3D',
-                     't': '1786074ab95c26bced024fe7209fcc62',
-                     'ua': '',
-                     'hd': {'User-Agent': 'okhttp/3.10.0'},
-                     'pt': '1'},
-                    {'show': '4K-Xfyun',
-                     'name': '4K',
-                     'mode': 'parse_key',
-                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
-                     'u': 'newxfyun-OZlZ3Yv2Qy1DFO9INwclb5uMtPb2QnjktnW7YfU/HWdG1NA4owlxq/qCCq5Kbny45YOG5WVxkEP8WqiiMGvODjinuKJACQgRDguEzxKiCb__XhGx_pJ5I3NSNhxq2HC9nR3XQoQIj7TceLbfwj6E8yxYcxpUJdE7iaaEcNJ8oUFzfmdmZlKScHd7B/Buwibu',
-                     't': 'ecffe356e8d86ef790050df2327589e1',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光·Jp',
-                     'name': '蓝光',
+                    {'show': '蓝光-Yx-Max',
+                     'name': 'HD原声',
                      'mode': 'parse_url',
-                     'p': 'http://154.201.81.41:9090/jp.php?url=',
-                     'u': 'JPYS-MXTHADZ8qomeJwNkaGG9sA',
+                     'p': 'https://mk1080p.top/yzx_parse.php?url=',
+                     'u': 'YZXLG-C4Bs_XUobt0PtZWjZ8lBL1JrBwXQrLqpMIqq_iMBzYo=',
                      't': '',
-                     'ua': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                           '(KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
+                     'ua': '',
                      'hd': {},
-                     'pt': '2'},
+                     'pt': '3'},
+                    {'show': '蓝光-Yx-Max',
+                     'name': 'HD普通话',
+                     'mode': 'parse_url',
+                     'p': 'https://mk1080p.top/yzx_parse.php?url=',
+                     'u': 'YZXLG-EU0w01UJx4dmZ_IWXHG7G17HyHgIn/poNXKCA6RnZBA=',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '3'},
                     {'show': '蓝光-QF_Vdo',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': '0b00212035e0e858f23a3b3c7e20574b',
-                     'u': 'qf_vdo-kssCkmbvysFAoDFmq4IxI_umR2wEGOVeUZfEL482iQKOqTxfLrRbTexMQ45a7G_x08wgccGLSFRQ/_ciF/PEKw',
+                     'u': 'qf_vdo-EBgFuuieOzPFsOPxOAmHyQyIfm30qXbWQwsEqRp_S2d01uHQlUYK8rED8kc_sNQ4YoGK8IWdbIo2DNF14F9IUg',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'okhttp/p2p-2.3/normal',
@@ -672,93 +807,41 @@ SPEC = {'kind': 'aescbc',
                             'p': '7'},
                      'pt': '1'},
                     {'show': '蓝光·Apple',
-                     'name': '蓝光',
+                     'name': '1080P',
                      'mode': 'parse_key',
                      'p': 'ba42091d769e93ae42d8822d85d91b98',
-                     'u': 'SCOK-IaKMTfAxkVEzRdTn4Z2mp7ZCXSqvyO2yl9Eo8Y40pPIJH0qjBteE7C7ARQ6RsmHB/xq1kq36jQ8Dd/62X9Rq7T/SzCDHc56GNLaJN4xS9/M',
+                     'u': 'SCOK-IaKMTfAxkVEzRdTn4Z2mp5ER6VKtUj4OXvdT2sqQ4Ymocg6Tcju19nneju3UPvxztQ_eDpWS2nx1gZVFbW1mdg',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
                                           'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
-                    {'show': '蓝光-Ds',
-                     'name': '1080P',
-                     'mode': 'parse_key',
-                     'p': 'c1a82afa216e7365e01c8284f7c96a1f',
-                     'u': 'dsdy-X4dJbrriaQWSGi_ILcTxcDaFqdDCHX0qxf9AqTXpQO0',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Byte',
-                     'name': 'HD',
-                     'mode': 'parse_key',
-                     'p': '182101d5d77324aa9867c2c216b79ba2',
-                     'u': 'bytedance-JpiZGQ3I1YdaFrngFf1M5_si_9b8L2GCN4mFhn29fg9pSKkqvR1rLsP3HAb81pFv',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Do',
-                     'name': 'HD',
-                     'mode': 'parse_key',
-                     'p': '182101d5d77324aa9867c2c216b79ba2',
-                     'u': 'Dong-r5TzkCf6nfolWB2BJ9UTrLW9X1CtsD99x6G25ukuL/PY/xoqqaOqXE_kEayOZ5/6/716r6_IpELxaXH0u9tbd2pD_F24ahsYELz/DQjZwhsPBeHuBqZb46mjIFUkL0B0U5keXKnjLx2OB3lDbp1OBbb05BR71GXMBB0M_ncwuGLQxJoGjpqZJ9QhyV2avtxocZG35cY93NfsA8Us98HBebEwKxs9UpAlz_nSL2vE3YNhCgNIXjbwLM/zA/GTL5v4SuDvrwoYwSEEB1s3OGWrGe85nS3dWx1QurvmHxpcChARTgK7sQQROnbCFgdvuVj8PtVh800wyVWUuWoIWCrZCH6vZW4w4wYLZKm6n5UfhLQ',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Ks',
-                     'name': 'HD',
-                     'mode': 'parse_key',
-                     'p': '182101d5d77324aa9867c2c216b79ba2',
-                     'u': 'Ksvideo-9f28RPx/oaBNOYTt3F9A6L9vreKhC3nZnwx6jd7WRqNhLn9U2F14bv56Gj3dN6axgxxZnQmEGO2Auln6lcsTL2t8VY/95_wAO/6GrrsWQb4x8aSZWd5jD8fnGMn6D19LcP0ZHzkfFHMpkE05a5KUR7Fuekqavl_3tqRITbHHicPyA9pmGTicEZlRD29paNz87X6d/kKzgVGeTRNlEPZQ0aR4RjsV14/KvsfmyBmwaSGG_OQqM0XsNHW4b1/ZJhmP6e1B3X4mfU3ek9ar88EdpxwjjjietRjiJd6zhzdVBZv0V20okVh7_p3RoNy6PFXx7L3DbdRBanO5aX59spldRwAjJAl9BxfeQMoTHvVMC38Zf66IxkdjcFRUXW4HGPGDQ305bxE//qxT0aGAwR7MLTfTzp5vZvnXTsWoy9FWjXN5qcm84r4VyOi3AO4h98jT',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Shvip',
+                    {'show': '蓝光-4Kvm',
                      'name': '正片',
                      'mode': 'parse_key',
-                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
-                     'u': 'shvip-cr4KoJhfhWug/MzFWKUtiNdwVlymVH6fEjHzoJkE/QSbCSNSs2IDIbRHjg3l2ks2',
-                     't': '9aa52aaa8988783b59e30448780a4700',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Xg',
-                     'name': 'HD中字',
-                     'mode': 'parse_key',
-                     'p': 'f6cab5e49cf97191e58d1c50d117c2e3',
-                     'u': 'https://svip.xgplay17.com/2026-12-11/50954_TgAImoqm5EwvjKMi1L/index.m3u8',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Rb',
-                     'name': '1080P',
-                     'mode': 'parse_key',
-                     'p': '0e72dd8b219fb120559462d41d01085f',
-                     'u': '61773-1-1',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光·综合',
-                     'name': '1080P',
-                     'mode': 'parse_key',
-                     'p': 'b60082d3410c0614951740445f87e93b',
-                     'u': 'CATVOD-AZp3OlbCEEzn2s9_uwqdZ9925Oz4gE5OK9jp2rO4UXk',
+                     'p': 'ff7ca42144545a7459f9d0b2e9a13233',
+                     'u': '4kvm-eU11AUiRjFJUYErkLuCFpg',
                      't': '',
                      'ua': '',
                      'hd': {},
                      'pt': '1'},
                     {'show': '蓝光·Ck',
-                     'name': '原片',
+                     'name': '原版',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/YDZru0r3ga4Be4rrmpvaD5epgjzESgTU/ttG/Ow8hUUlY_FV1bqoAtcqh8uNoX7G0siK1zNlfVrFiUF9SkMCf8',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMfc7ynRKQEGtGOcWlg4xtE3Itqzr27xV3xeaPona9U4sWoJ0Rp1KiVSjTYYsF9rSkwH5FjOAGWZwAuTu_moCdj8w',
+                     't': '',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': '蓝光·Ck',
+                     'name': '中文',
+                     'mode': 'parse_key',
+                     'p': 'c0b7948e1df9c6493227d5170ba0e182',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMfn30iIxhEgogyQG8EFOvxqhzUf2VSwlafIhgrThZCSLLR0bavfLrn2f8eo0gkLDVYWp9AVCjwh/Zqwwqj380Y7A',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -769,7 +852,7 @@ SPEC = {'kind': 'aescbc',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/Rah_MW2bkvwTrjo3g5D8YipTOS2Cw7yM__acoWJCpHW5EFdBM2tvFXFsJWmqS8Xkw',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMfNb8SxmIuY97g9BNMNk1Gi8Q_K6oTg3YBrVbXa5dMVHIPQFDUnokG_v8G/PIW4/i6THxyQPTLUDnJIPArEYA4fQ',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -777,140 +860,32 @@ SPEC = {'kind': 'aescbc',
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
                     {'show': '蓝光·Ck',
-                     'name': '备用',
+                     'name': '原声版',
                      'mode': 'parse_key',
                      'p': 'c0b7948e1df9c6493227d5170ba0e182',
-                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34ij11Lf4C7pyOOhua//aWvN5L2cvKYNn2oOFc/8WDEpIMjPWf0JJtuC5CR9yq3Cs/dBO36hCb/nGNiE/_61pWNUHZTh8KkKs8kBxTnMGglvyIx8EQ7Qj0YUf8NG2q5C5rA',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMf/jayXBUnuf7WZqm53/KWeU0lxgIgpxC1RIfnMUxcejIM/ZF_muouWMg1xetABD4jxsFlqSgoOp3GP1iyaQompYhlautxhERQ0ml3sAE3gz4',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
                                           'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
-                    {'show': '蓝光-QF_Ydy',
-                     'name': '正片',
+                    {'show': '蓝光·Ck',
+                     'name': '普通话版',
                      'mode': 'parse_key',
-                     'p': '0b00212035e0e858f23a3b3c7e20574b',
-                     'u': 'qf_ydy-YobQqeHt71p6va7JlN1IIMHv8WhEvKij3jT2kyfHAHutV1CclS6hNjNMTZUnlQzOMDOgGc9PzXeqW1C1lLk3mwTvPcRxSui0kjBSxsQcNXdkH5d2vrGmYWB9N6Xg3UIsCytbCM9avIzcde1ZqApArWRA6QT2LjiSQLdu1B1kBIsY4b5q8Bs/EP_MjUD71szFqnsag6wx1cFqBUgLIxv//c4xGdwLh6APQTfH//KXaxSfqz/hlX_gsfC4UfhA2gSMbL4RnqdTQ2joXFt_ecFdhQdZwMJZttEJmsmLlzBi266w/dDzes4xAnRhPNHgdOp4r6DIGsr61voIFGCB_ie4lW57M01VFWW7J7oBr0jHeJkJY9YCB5haYAUI5Ivh9hfOTCLMe4AoYpzLinBMAMKUmEAiEuWQLZkdOIp9GNUSDzdXFLDMlEA5j57OcUs9e_Om5JmUNMCo0ZriyaVmwdF/xawL67XUTJx5uyj84YgOGnOjGBpmmuin/f0VmrW6gimZfbuUvhivtbPjNPhQTsH0maEZjgJhF3oOVic2p85cN2rTSGxQG8rwvSzbK4sgVlG1p6ht5hy6zGROpf/926q9Dg1icti3lde03Q3cXx7eA3MhFecvAvnOJUATiYkr8DmHKpJnzyij3EOpNJSwrbGTFWUtMM6F2Eezq6QsQU10h3_8JuW6A38wzVXNbtrDSFpls/qC/Q5Hj67Px68TQ5ct1DuRFIswp_4UVLyhHNSHm3m9MPR1_NnExdCG_Qw3KGtUeBqR30hE02/QBfeROMca95rANyDe7UfXMiDf_XWSDf/tsI/mkL9O2EsqifcgJ4beSzholIKEkkQZQ7YqlAuRS84PqnWqclEo2p_yhPKgpGDr1fAiIZ4JTxlZXbdjyUqbMkX_q4XUbqegTNqXHazr/mAKzpoXBcubkZGfIqmeklxWv47ejt7a7Ax7EzgSfC4x5vIbhVP6uIKPdEHPIkvyQw',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Seven',
-                     'name': '正片',
-                     'mode': 'parse_key',
-                     'p': 'abf15b007805f0b516f958dde721a159',
-                     'u': 'seven-3EOb78bRcA8UaEHKMXLarg',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-BBA',
-                     'name': '正片',
-                     'mode': 'parse_key',
-                     'p': 'abf15b007805f0b516f958dde721a159',
-                     'u': 'BBA-3EOb78bRcA8UaEHKMXLarg',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光·S',
-                     'name': '高清',
-                     'mode': 'parse_url',
-                     'p': 'https://mk1080p.top/kxjx.php?url=',
-                     'u': 'a3HfR702cwHcMz6jLbyt9fz4aeG0F6ylZhSx5fjbbj3iMutfYn244ktc2hhbmdoYWkucXFjbG91ZC51cy91cGxvYWRzLzIwMjYvMTIvMTc5Njk2MjcwN19oNUt5aEdiWS5tM3U4-m3u8',
+                     'p': 'c0b7948e1df9c6493227d5170ba0e182',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMf/jayXBUnuf7WZqm53/KWebfpO8vz1dNUVYyXFYwuf02OujW3DtXav/YN9osr4WgIugkSueWCFT19DdCdFAwvm0ts1LwWwu1R/2jkjgqEzXlB4lwbS7F0EPunhRF_E__j',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
                                           'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
-                     'pt': '2'},
-                    {'show': '中转猫',
-                     'name': '高清',
-                     'mode': 'parse_url',
-                     'p': 'https://mk1080p.top/kxjx.php?url=',
-                     'u': 'rrys-7d40de0ba08240359808e19924a75f64',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '2'},
-                    {'show': '蓝光-Pv',
+                     'pt': '1'},
+                    {'show': '蓝光·Ck',
                      'name': '正片',
                      'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-QG5zm_7JuwOW2Zl7jwxFWkcE5ouczzlpzWIcpcVSiPyH4e68Wy_frriN08egYRqBWX14rOoksmbbCtbVlAAiI5F6B3XdAJv2Lk3UxH6H5aOQ9v5MG8v3cLwVcLQJHnPQ',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Pv',
-                     'name': '抢先版',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-a7PIgjZfrmo929XPh-w2o-6rrP2Nfds47wGfSpfOF1KHPxmowYdRZ2-dY4KNGNhOWpT4ZsaZXsNaER_3QPrAR59_KaZcM0LI6_0-JB6Yeie0_uY-pb5cT-0xWYPpJMup',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Pz',
-                     'name': '正片',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-x5oV3yDTrm5N74863LJLUUSk4vK_DBxzdxfuz_TFfNqqX8DxDFVaOtUqVWvagGSaawC8PmvZB3h17JR_PgS7FqjHR5JUfZAuPXvxaf2oWjlO4RqtjPoktaBakCJp1FDb',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Pz',
-                     'name': '抢先版',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-e8nbYjVkUNA9GQGlUXXIM2nybmHlSLqEPQH5AqPb5LZL5613Wd7HQ5dHqY4_Z-KqJvfw5ForFrV74l42T4rcRe5KngJh8ubTSJQ8-KApKBlLmegrJMNkw1Nlocfaqmn6',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Gc',
-                     'name': '正片',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-wf5w5mww-bKwvV4cZZHWrWYqY0AfZ_KE0o73mcqF7VeBrsrDvs57QzqxI6Zl1HLU8OwJ0mZoC2t9GAlqXDMzLQeGNSa1diH6qri1GyA-ifxbdqw21_xdAMC201nMl-Jd',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Gc',
-                     'name': '抢先版',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-TqrcsGyUpRiiMmDTvRi7OnsOgF7Vul6EJMt3PMRMFGf9Gjwl3h8YryM_9kNsURHV_oajhJ_PVEN1bjq2Fmwwf_z1f3ik7Xba1kZUT0zXOqNn32QyrePbhqJ_ywhN7r3C',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Gb',
-                     'name': '正片',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-X9BKcydv9KmJedV0yuxxBde2KY3UP7EGQugf0tq8F1i1TvelI_TRGVqxTXv5_p-0ISoNFRNI9qJdZnIT5NAIYYshiMVMlOfhRAJFjoKOK1hdPzRp8gEgjb0r11Le4aKu',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Gb',
-                     'name': '抢先版',
-                     'mode': 'parse_key',
-                     'p': 'd0ba67e6ae57d1ba8505f491b2f69cdf',
-                     'u': 'sj-zXh8TD2p9u7t_JLvE0fq4we3jEJZn3Qhxssg7UppF66n0ge04TnEDcK0yJ8SyU8D8n6ua6j5J0ye3KoP9XRkuubiJxiCMFd-Ec2M-sHG7AR1DfbsPhvV_95pdry6N6Kx',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光·B',
-                     'name': '1080P',
-                     'mode': 'parse_key',
-                     'p': '3433e4de3c382714d8087e3dbcba4010',
-                     'u': 'BBLG-vvKV7K1A2D5NIdRE3vgcE3vdTn/S4dclhhN5Fh9Ep7hIPsq5a9BS_ogiTUE_I1uCDIWa95wqFw66GH_MerToFqqsiJALTmzfX15I77A89jESp0w8w4r3H3FP2vdGgtOUzi2gcUyEzHSACAIT1bCtV0I0Ej3XbMc_oIo0V/a9VkBWezY0TbxFZBgdEDVI4AFy5wItpZlyOJOHU19Tx4I3nJsrwBZwT6bpHxtMPlJZ7g943hgGAHBQdc4z8mvqHpqWLCK1lxUWD1_Np9nBl4wsHqOdbYJ6W8D654ri4rkJU3bBEnA6zJUmGEWCGXxtjVHulvyZtI_vjsIXqqplBId8xJ04Id06dM6qPghnDYnMHaGarwCYMhDwQizKdSUFsyp12eQCFXJZA4oYI4euvrDKu9AfAcsonuT_iqia7s01TWQ8HY11Lp606naBZ/WFvoooztLbKLt3B0kOl3o3hnzunkYNDxK/1j1NEBpGC1hBhiy46MkMgwLJCYdt2DjTKAW6U4xGbwwPv0Frb5o7iWBFDLoRytwt5TapKjFlT8jUafHB11K0/aPcBu0sRwnHKl3o',
+                     'p': 'c0b7948e1df9c6493227d5170ba0e182',
+                     'u': 'CKLG-c9b5yLRyiKKBJLFJhEy34sRYN6bQdNuemcCtfkYC4yI4gSn5WOhDPczNox2iISMfQLX1JbaSAu43CdOl90fVAOUFDvn6TSZywjsXtu0XtgDJasmDjTdOgHkZe6vG7Fpgg7YhrrmDrLw08e3dvKMV8Q',
                      't': '',
                      'ua': '',
                      'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
@@ -918,19 +893,73 @@ SPEC = {'kind': 'aescbc',
                                           'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'},
                     {'show': '蓝光-Svip',
-                     'name': '576P',
+                     'name': '4K',
                      'mode': 'parse_key',
                      'p': '3b4966c4d24d653a0dfc1218a7759e29',
-                     'u': 'qsvip-CjDaB6uCHEMqx5uM2O8QzK/dAyN0k9ougSj7GCWnh6deomjNouPT/_uHdhbCkfZXot1fhtRAq0DcMvJy6XHzzZKB6dTtb3XPYXEk/LLsuyrtnc22M5u2ogCovUCXMH5w2WHdGfoOi1eBarV6dV03_Er9qhKEJVt_xgyPmfG/Fh2mvlQ1hlWT8dIV0/1OJ96siZZYv2mP_Z7SSACY/zkccg',
-                     't': 'afd1b6bfdfeb5c6e8dd2f0848ab097b1',
+                     'u': 'qsvip-b5WzQHbAtfW7G/JlL9YtNSSlozQPVQwHawe9ucz30uQrq4rD4Q8v7fGb7eu9FQLCZzNUj9p_wo85NhiU5E_Bp9kWD7HWGwYOVkEF8JtI79kAdSgkdvm6S7pzpKrS8SmmhxNrxUliquKgVcrU5NUX0doGAW_YiK2dQW1M_vk2buNZ4ZKxOmwWsFfYq3wdir3YnAvhF_accCnsdslp3WcWPQ',
+                     't': 'ca6ae9197331487c4bd15e2f44673c00',
                      'ua': '',
                      'hd': {},
                      'pt': '1'},
-                    {'show': '蓝光-QF_pn',
-                     'name': '正片',
+                    {'show': '蓝光-Svip',
+                     'name': 'HD中字',
                      'mode': 'parse_key',
-                     'p': '0b00212035e0e858f23a3b3c7e20574b',
-                     'u': 'qf_png-J_YNSBZa0Xf2xXnjgMMPUrNO1tNTk2UV8lUHg56td9Wn1jQs0x4xDUsWkvDlD22nOXh60BB0dgOoaA9AtFwRhBQvfeaiKgYHxlY4axEJhTCHPIGRekHew4ZcMVV3HGrlO6ttLIJpJ3PED7tJzZa37eaV3NhF1bhCELhng3nTHmg',
+                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
+                     'u': 'qsvip-LhKc6S3bY2ikY_WqRxWSl0LnQyesFdKojfai05pOcMgkMD57nNdH31hi_pMZZUsLv_KIvwjRjzgDTmC7YnAU/gRwKYWvzkANKp0m3d519W8cgx0WHsd5SAHDwgL0vzxmjhf7vyuYeAloPxv9VBQHpZDlzOCK9Wt_XArDXicHrDPQep4MRO8edfj5deiFXlvFRBBZBKm0aPK7Aqp5gufwnw',
+                     't': '6a08dd15d6111a3fef821d7117e8a870',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光·OM',
+                     'name': '第01集',
+                     'mode': 'parse_url',
+                     'p': 'https://mk1080p.top/omo.php?url=',
+                     'u': 'omofun-iO9o6zjgItWfPfvc/nV0yvXDJsVsSbSKZAtP8ukVLUzi9WgTyjbV8MpDBzbHAv4h',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '2'},
+                    {'show': '蓝光·OM',
+                     'name': '第02集',
+                     'mode': 'parse_url',
+                     'p': 'https://mk1080p.top/omo.php?url=',
+                     'u': 'omofun-iO9o6zjgItWfPfvc/nV0yvXDJsVsSbSKZAtP8ukVLUzo3ZaWMjY_q_wYV6R55Iu_',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '2'},
+                    {'show': '蓝光·Fy',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': '40fa08ad48bab6cc30bdc9f7e9231cd8',
+                     'u': 'fym3u8-RjykmZ_b6BLee92msol2_bvmgqnBwItGBplrBSdGRx0OaJQkCkIGaGcUu54/fQXhn/TrborcR5u/XxnL2IKtrf_RxiIvkIJvsVWyJqCKZLYYuWUehBuF0h7yPY/Aq6C9',
+                     't': 'af37b4b9d94b6337959c2cf598541b14',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Ds',
+                     'name': '英语',
+                     'mode': 'parse_key',
+                     'p': 'c1a82afa216e7365e01c8284f7c96a1f',
+                     'u': 'dsdy-7szaFrA4Y9WmEYXMnJMUq2JeRkqApTgj/YIz/3PvKdE',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Rs3',
+                     'name': '1080P重制',
+                     'mode': 'parse_key',
+                     'p': '547c22a7c50f68593df89796c39725aa',
+                     'u': 'wztvlg-Uadj9K460U9xF5nyenzMp6kaFlsIZnk7VOAlWiktxIBcarlfPIwKB/bJvvaT8tunJDvc7HnkdLVIQ9kciOzNOn3SLasmT81jzZoGiTSaVfrconk09WFE5hIYyu/uKSywZCyGhsCC/W96rcQjEwtFic6fLcw3j3fZea15fFLU8RlHGKDMVBk9iIWsRhvpL1F8wGO0npaH/AmnxEomUvv9Tw',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Xg',
+                     'name': 'HD中字',
+                     'mode': 'parse_key',
+                     'p': 'f6cab5e49cf97191e58d1c50d117c2e3',
+                     'u': 'https://svip.xgplay4.com/2025-02-13/69304_ZMyvhApekHjiG2wJ5P/index.m3u8',
                      't': '',
                      'ua': '',
                      'hd': {},
@@ -939,16 +968,7 @@ SPEC = {'kind': 'aescbc',
                      'name': '1080P',
                      'mode': 'parse_key',
                      'p': '343102f3eb0c1722ee528b370077ddc8',
-                     'u': 'PAN1-irIwTwObvy0H6//ANuh5Pbl5x5TRKsRyq0C1XTu6RxcRf_2IeRxjDTzcdHaJGYNoNgqcLIV5Yl6ptG9qsdB5beKimkmg17w3t3j02_NqcIOv872FhJ08kQRR58Jopx7rg945YphnCDtqZmGyzOjXxAn2I/gike6MEPqDWMJN0hqtMVKM8pUMCt9FuMLr9fmbceeG3lnWg/J83rMhmBVEyQ',
-                     't': '',
-                     'ua': '',
-                     'hd': {},
-                     'pt': '1'},
-                    {'show': '蓝光-Rs3',
-                     'name': '1080p',
-                     'mode': 'parse_key',
-                     'p': '547c22a7c50f68593df89796c39725aa',
-                     'u': 'wztvlg-Uadj9K460U9xF5nyenzMp6kaFlsIZnk7VOAlWiktxIBcarlfPIwKB/bJvvaT8tunJDvc7HnkdLVIQ9kciOzNOn3SLasmT81jzZoGiTSaVfq551VFIrnS2T1J2tGItFpgoRgcts6e3bUji9GGxnPW7YRNvFjV7ksScL0bGT3vzYH_uYGZj20hUXsjcAPGmv71U4HjKgIjvswrku_Y0Rwe9Q',
+                     'u': 'PAN1-_7dH4IV/c6UtMpBVCoTufOMmXqa_Iog0TEJ04NRCcAAzH73ArlGG0FfqqCOBpNdParD_SyaCTj2PI3jGYXTuHbWi4bkN_KWpIJzJcfCUMc/xWJdp6T9HsDVrFD7ZKMAUAJ5aScF2xfdl_LrKoYrjH4hMO7DpJ8_lqzR5t30PNj8MdGq0tVwuwfj9m9OiT9VowL2wqCdZwz4511eOlzcQDQ',
                      't': '',
                      'ua': '',
                      'hd': {},
@@ -957,7 +977,7 @@ SPEC = {'kind': 'aescbc',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': '1f51e4b46a7b2741bc831f7d96ccbd9f',
-                     'u': 'T-Y-1-8-9-3C7C17E0FA6A3ED61922A7B184AE3153',
+                     'u': 'T-Y-1-8-9-F0F77C6CFCF3925367DFD66FD163AFFD',
                      't': '',
                      'ua': '',
                      'hd': {},
@@ -966,38 +986,121 @@ SPEC = {'kind': 'aescbc',
                      'name': '正片',
                      'mode': 'parse_key',
                      'p': '1f51e4b46a7b2741bc831f7d96ccbd9f',
-                     'u': '0-1-0-2-0-0-1b050fa7e2a3360d52dffd7ed959813347e99b44',
+                     'u': '0-1-0-2-0-0-21c6ec123c9a45186add20c7ba42f7b4d1aa4808',
                      't': '',
                      'ua': '',
                      'hd': {},
                      'pt': '1'},
-                    {'show': '蓝光-4Kvm',
-                     'name': '正片',
+                    {'show': '蓝光-Pan2',
+                     'name': '第1集',
                      'mode': 'parse_key',
-                     'p': 'ff7ca42144545a7459f9d0b2e9a13233',
-                     'u': '4kvm-Vmk3gAoMz-huHYIhhagO7g',
+                     'p': '3b4966c4d24d653a0dfc1218a7759e29',
+                     'u': 'PAN2-MT/za6vrdyGQpNEl5sx5K6ZV_knEdY9I1ElG_0/0l8QjFT4mmUyjbtLvapBJ/3cFIjhcdSJxGllX5Duxvn3Hguht_SGuGdN9HM2pVxuGWuUuBOfAZ7xAkjMHu6xE1sFzQHBfCrtJ58tzY7r_kwmfm2Srn3FNpjQpbCtD832r2ac',
+                     't': '8c82236f5b8835a86af682afc9fc4a58',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光·综合',
+                     'name': '1080P',
+                     'mode': 'parse_key',
+                     'p': 'b60082d3410c0614951740445f87e93b',
+                     'u': 'CATVOD-2lneENWksllojd6G/G8i3xfYbk_43bZDoo6jEdQUU50',
                      't': '',
                      'ua': '',
                      'hd': {},
                      'pt': '1'},
-                    {'show': '高清-大海秒播',
-                     'name': 'HDTSV',
+                    {'show': '蓝光-Seven',
+                     'name': '英语',
                      'mode': 'parse_key',
-                     'p': '2b2554185d9fe1b5527f30cee5c137dd',
-                     'u': 'dhsp-X53QsSSQbnvBetbaNo9jlQ==',
+                     'p': 'abf15b007805f0b516f958dde721a159',
+                     'u': 'seven-kxnQ2tWqsqj8ISuhVYIIBA',
                      't': '',
                      'ua': '',
-                     'hd': {'User-Agent': 'Mozi'},
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': '蓝光-Seven',
+                     'name': '国语',
+                     'mode': 'parse_key',
+                     'p': 'abf15b007805f0b516f958dde721a159',
+                     'u': 'seven-ucqhPZhRu/rcte/W/Jy8BA',
+                     't': '',
+                     'ua': '',
+                     'hd': {},
+                     'pt': '1'},
+                    {'show': 'QY',
+                     'name': '高清正片',
+                     'mode': 'parse_key',
+                     'p': '6c624e1269fce7d91d15d3f396719b0c',
+                     'u': 'https://www.iqiyi.com/v_19rrlhuhzw.html',
+                     't': 'a144541ab6e237fe5b346fcccab7b3ec',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': 'YK',
+                     'name': '英语高清正片',
+                     'mode': 'parse_key',
+                     'p': '76fdb99f5f5fd72446069ea36fb3a799',
+                     'u': 'https://v.youku.com/v_show/id_XMTQxOTc1OTc4MA==.html',
+                     't': 'b1b892726fdc1e727ca1b217d5c404a5',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': 'YK',
+                     'name': '国语高清正片',
+                     'mode': 'parse_key',
+                     'p': '76fdb99f5f5fd72446069ea36fb3a799',
+                     'u': 'https://v.youku.com/v_show/id_XMTQxOTc2MDQ2NA==.html',
+                     't': '8942ba354c4a4453bc6ad3de1e63f609',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
+                     'pt': '1'},
+                    {'show': 'YK',
+                     'name': '粤语高清正片',
+                     'mode': 'parse_key',
+                     'p': '76fdb99f5f5fd72446069ea36fb3a799',
+                     'u': 'https://v.youku.com/v_show/id_XMTQxOTc2MDk0OA==.html',
+                     't': 'c35a73f309328e0675e645a02a110bf6',
+                     'ua': '',
+                     'hd': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS '
+                                          'X) AppleWebKit/605.1.15 (KHTML, like Gecko) '
+                                          'Version/16.6 Mobile/15E148 Safari/604.1'},
                      'pt': '1'}],
           'mode': 'mixed',
-          'server_parse': True},
+          'server_parse': True,
+          'lazy': False,
+          'prewarm': False,
+          'prewarm_lines': 0,
+          'conc': 4,
+          'timeout': 3.0,
+          'alt': 8,
+          'alt_timeout': 1.2,
+          'alt_conc': 4,
+          'grace': 0.8,
+          'wall': 3.2,
+          'bad_ttl': 120.0,
+          'refresh': 60.0,
+          'url_timeout': 1.2,
+          'wait': 4.0,
+          'budget': 12.0},
+ 'http': {'timeout': 8},
  'parse_params': {'key': 'parse_api', 'url': 'url', 'token': 'token'},
  'login': {'params': {'user_name': '123451', 'password': '123456'}, 'path': ['user']},
  'todo': [],
+ 'proved': {'动作': 'init=init/login=appLogin/list=typeFilterVodList/detail=vodDetail/search=searchList/parse=vodParse',
+            '筛选项': 'area,class,lang,sort,year（各发一发实测能改变列表，共探测 6 次）',
+            '登录': 'appLogin，参数 password/user_name，账号/口令取自类常量候选（实测通过的那一组）',
+            '播放口径': '先自己换（3.0s）→ 同集借 8 条（1.2s）→ 刷新票据 → 交壳；详情页零旁路请求',
+            '请求超时': 'http.timeout=8.0s'},
  'iface': {'web': ''}}
 
 NAME = 'MiaokanXSJ'
-VERSION = '0.25.23'
+VERSION = '0.25.25'
 
 
 
@@ -1903,19 +2006,24 @@ class Spider(object):
         self.extend = ''
         self._tok = ''
         self._dev = ''
+        # 集表：vid|线路号|集号 -> (线路号, 票据, 令牌, 集内私钥)
         self._alt = {}
         self._cats = None
         # 缓存：这一族每个接口都是「POST 表单 + 解 1MB 密文」，壳又在翻页/回看时
         # 反复调同一批方法，不缓存就是每次都重走一遍全链路（实测详情 4 分半）。
         self._home = None      # (时间, homeContent 结果)
-        self._det = {}         # vod_id -> (时间, 已解析好的详情 + 线路候选)
-        self._play = {}        # 线路键 -> (时间, 播放结果)
-        self._lines = []       # 线路级元信息（mode/p/pt/ua/hd），集只存 (线路号,u,t)
-        self._seen = {}        # 线路键 -> 被调次数（用于「首次零网络」判定）
-        self._pfail = {}       # 线路键 -> (时间, 交壳结果)：失败也记，别反复试
+        self._det = {}         # vod_id -> (时间, 详情, 线路名序, 线路内容)
+        self._play = {}        # 集键 -> (时间, 播放结果)
+        self._lines = {}       # vid -> [线路级元信息]；键空间按片隔离，重取详情不串号
+        self._pool = {}        # vid|集号 -> [(线路号,票据,令牌,集内私钥)]：同集候选表
+        self._best = {}        # vid -> 上次换出直链的线路号（下一集优先走它）
+        self._bad = {}         # vid|线路号 -> 时间：这条线路这一轮换不出来，先跳过
+        self._epurl = {}       # vid|集号 -> (时间, 播放结果)：坏线路共享同集的直链
+        self._dref = {}        # vid -> 上次刷新详情的时刻（票根会过期）
+        self._pfail = {}       # 集键 -> (时间, 交壳结果)：失败也记，别反复试
         self._warm_n = 0       # 后台预热并发数（上限 3，线程起不来就静默放弃）
-        self._fut = {}         # 线路键 -> (开始时间, 完成?)：详情页并行预热的进度
-
+        self._fut = {}         # 集键 -> (开始时间, 完成?)：详情页预热的进度
+        self._kick_ing = {}    # vid -> 开始时间：同一部片的预热只发起一次
     def init(self, extend=''):
         try:
             self.extend = str(extend or '').strip()
@@ -1941,8 +2049,13 @@ class Spider(object):
                 h[k] = v
         return h
 
-    def _post(self, action, params=None, tok=False, timeout=8, extra=None):
-        """POST 表单 → 原始文本。失败回空串，绝不抛给壳。"""
+    def _post(self, action, params=None, tok=False, timeout=None, extra=None):
+        """POST 表单 → 原始文本。失败回空串，绝不抛给壳。
+
+        超时默认取 SPEC['http']['timeout']（换站要调就改 SPEC，不用改产物）。
+        """
+        if not timeout:
+            timeout = float((SPEC.get('http') or {}).get('timeout') or 8)
         base = SPEC.get('host') or ''
         if not base or not action:
             return ''
@@ -2013,7 +2126,7 @@ class Spider(object):
         """报文里的登录态失效信号（各家措辞不同，按语义词认）。"""
         return bool(re.search(r'无权|登录|授权|过期|token|请先', _s(msg), re.I))
 
-    def _call(self, action, params=None, tok=False, timeout=8, retry=True):
+    def _call(self, action, params=None, tok=False, timeout=None, retry=True):
         """一次动作：POST → 解外壳。返回 {'obj','msg','raw'}。
 
         认证失效自动重登一次再试 —— 这是这类站的通病：令牌 30 分钟就过期，
@@ -2255,12 +2368,19 @@ class Spider(object):
             try:
                 gs = []
                 for g in (blk.get('groups') or []):
-                    vals = [{'key': _s(k), 'name': _s(n)}
-                            for k, n in (g.get('items') or [])]
-                    if len(vals) >= 2:
-                        gs.append({'key': _s(g.get('key') or g.get('name')),
-                                   'name': _s(g.get('name') or g.get('key')),
-                                   'value': vals})
+                    # 壳要的筛选项是 {"n": 显示名, "v": 接口取值} —— 早先按
+                    # {"key","name"} 给，壳认不出来就当没有筛选条（整条筛选消失）。
+                    vals = [{'n': _s(n), 'v': _s(k)}
+                            for k, n in (g.get('items') or []) if _s(n)]
+                    if not vals:
+                        continue
+                    # 没有「全部」这一项，用户点过筛选就退不回原列表；空值在
+                    # categoryContent 里被过滤掉，不会真的发给接口。
+                    if not any(x['v'] == '' for x in vals):
+                        vals.insert(0, {'n': '全部', 'v': ''})
+                    gs.append({'key': _s(g.get('key') or g.get('name')),
+                               'name': _s(g.get('name') or g.get('key')),
+                               'value': vals})
                 if gs:
                     filters[_s(blk.get('cat'))] = gs
             except Exception:
@@ -2279,10 +2399,6 @@ class Spider(object):
         if cats:
             self._home = (now, out)
         return out
-
-    def homeVideoContent(self):
-        """首屏推荐由 homeContent 一并给出（壳会自己调），这里不重复请求一次。"""
-        return {}
 
     def homeVideoContent(self):
         return {'list': []}
@@ -2319,15 +2435,93 @@ class Spider(object):
                'limit': 30, 'total': int(total)}
         return out
 
+    @staticmethod
+    def _line_score(meta, u0, t0):
+        """线路分：照 jar 的 lineScore 口径给每条线路打分，只看形态。
+
+        jar 里 lineScore 把线路排成降序：名字里 4K/2160 加分、解析地址本身是
+        http 的加分、第一集本身就是 m3u8/mp4 的加分、带令牌的也加分。排前面的
+        线路壳先看到，也先进「同集候选表」—— 一进详情就能点到最可能秒播的那条。
+        这里照同一套口径算分，权重全是形态判断，没把任何站点的线路名写死。
+        """
+        sc = 0
+        show = _s(meta.get('show'))
+        low = show.lower()
+        if re.match(r'(?i)^(tx|mg)-4k', low):
+            sc += 60
+        elif re.match(r'(?i)^(4k|2160)', low):
+            sc += 50
+        elif '4k' in low:
+            sc += 30
+        if ('蓝光' in show) or ('1080' in show):
+            sc += 10
+        if re.match(r'(?i)^https?://', _s(meta.get('p'))):
+            sc += 8
+        if re.search(r'(?i)\.(m3u8|mp4)(\?|$)', _s(u0)):
+            sc += 12
+        if _s(t0):
+            sc += 4
+        return sc
+
+    def _unwrap_ticket(self, u):
+        """票据外面套了一层信封就剥开：`前缀@@` + base64(AES(json))。
+
+        jar 的 decParam/decryptData 干的就是这件事：整包的播放参数（p/u/t）被
+        AES 加密后当票据发下来，壳看到的是一串 `xx@@...`。判据只看形态 —— 短前缀
+        加 @@，后面能 base64 还原、再用站点密钥解出 JSON，JSON 里有 p/u/url/token
+        这类键就认。前缀是什么词不管（换站就换词，写死等于换个站就废）。
+        """
+        s = _s(u)
+        m = re.match(r'^([A-Za-z0-9_.\-]{1,16})@@(.+)$', s)
+        if not m:
+            return None
+        body = m.group(2)
+        aes = SPEC.get('aes') or {}
+        key = _s(aes.get('key'))
+        if not key:
+            return None
+        kb = key.encode('utf-8')
+        # IV 的口径跟 _aes_open 一致：SPEC 写 'key' 就是「IV 等于密钥」，另配零 IV
+        # 兜底；写死的 16 字节值也认。三种都试一遍，谁解出 JSON 算谁的。
+        ivs = [kb, b'\x00' * 16]
+        ivv = _s(aes.get('iv'))
+        if ivv and ivv != 'key' and len(ivv) == 16:
+            ivs.insert(0, ivv.encode('utf-8'))
+        cands = [body]
+        alt = body.replace('-', '+').replace('_', '/')
+        if alt != body:
+            cands.append(alt)
+        for cand in cands:
+            raw = _b64d(cand + '=' * (-len(cand) % 4))
+            if not raw:
+                continue
+            for iv in ivs:
+                try:
+                    pt = _aes_open_raw(raw, kb, iv)
+                except Exception:
+                    continue
+                if not pt:
+                    continue
+                try:
+                    js = json.loads(pt.decode('utf-8', 'ignore'))
+                except Exception:
+                    continue
+                if isinstance(js, dict) and any(k in js for k in
+                                                ('p', 'u', 'url', 'token', 't')):
+                    return js
+        return None
+
     def _detail_parse(self, vid, obj):
         """响应对象 → (vod, 每线路的集表, 线路元信息表)。纯解析，不碰网络。
 
-        两条硬约束（都是实测换来的）：
+        三条硬约束（都是实测换来的）：
         1. **集不能截断**。早先为了省事只留前 12 集，结果 200 集的剧在壳里只
            显示 12 集 —— 用户点不到后面的集。现在全留，「线路级参数共享 + 每集
            只存 (线路号, url, token)」把内存压到每集约 100 字节。
         2. 线路级参数（parse/ua/hd/player_parse_type）**只存一份**，不是每集
            复制一份字典 —— 2000 集的剧每集复制一次参数表，光构造就要几百毫秒。
+        3. **线路按分值降序排**（见 _line_score）：排头的线路壳先看到，同集候选表
+           也从高分线路开始攒，事故率最低的那条永远排在最前面。
         """
         cfg = SPEC.get('detail') or {}
         node = obj
@@ -2381,7 +2575,8 @@ class Spider(object):
                 mode = 'parse_key'
             else:
                 mode = 'direct'
-            meta = {'mode': mode, 'p': p, 'pt': pt, 'ua': ua, 'hd': hd}
+            meta = {'mode': mode, 'p': p, 'pt': pt, 'ua': ua, 'hd': hd,
+                    'show': show}
             got = []
             for ep in eps:
                 if not isinstance(ep, dict):
@@ -2389,7 +2584,15 @@ class Spider(object):
                 u = _s(ep.get('url'))
                 if not u:
                     continue
-                got.append((_s(ep.get('name')), u, _s(ep.get('token'))))
+                t = _s(ep.get('token'))
+                pov = ''
+                if '@@' in u[:24]:
+                    inner = self._unwrap_ticket(u)
+                    if isinstance(inner, dict):
+                        pov = _s(inner.get('p')) or _s(inner.get('parse'))
+                        u = _s(inner.get('u') or inner.get('url')) or u
+                        t = _s(inner.get('t') or inner.get('token')) or t
+                got.append((_s(ep.get('name')), u, t, pov))
             if not got:
                 continue
             if show in seen:
@@ -2397,14 +2600,21 @@ class Spider(object):
                 continue
             seen[show] = (meta, got)
             order.append(show)
+        order.sort(key=lambda s: -self._line_score(seen[s][0], seen[s][1][0][1],
+                                                   seen[s][1][0][2]))
         return vod, order, seen
 
     def detailContent(self, ids):
         """详情：把每条线路的集表记下来，播放时按「线路号 + 集号」取。
 
-        详情回包是这一族最大的一次：实测 1.2MB 密文（16 条线路 × 二百多集）。
+        详情回包是这一族最大的一次：实测 1.2MB 密文（43 条线路 × 三十多集）。
         壳在「进详情 → 点线路 → 回退再进」时会反复调它，所以解析结果必须缓存，
         否则每次都要重解 1MB。缓存 2 分钟，超过 24 部整表丢弃。
+
+        **详情页不发任何预热请求**：jar 的 detailContent 就是一次 POST 加一次
+        解密、零旁路请求，而我们早先在详情页把每条线路的换链任务铺后台跑，结果
+        站点限流、首页和详情一起变慢（同一份产物从 0.8 秒涨到 6 秒）。壳进来只
+        需要「线路 + 集表」，换链留到它真调 playerContent 时再做。
         """
         cfg = SPEC.get('detail') or {}
         act = (SPEC.get('act') or {}).get('detail') or ''
@@ -2414,11 +2624,9 @@ class Spider(object):
             vid = ''
         now = time.time()
         hit = self._det.get(vid)
-        fresh = False
-        if hit and now - hit[0] < 120 \
-                and ('%s|%d|0' % (vid, hit[4] if len(hit) > 4 else 0)) in self._alt:
+        if hit and now - hit[0] < 120 and ('%s|0|0' % vid) in self._alt:
             vod, order, seen = hit[1], hit[2], hit[3]
-            base = hit[4]
+            fresh = False
         else:
             r = self._call(act, {cfg.get('param') or 'vod_id': vid}, tok=True)
             obj = r.get('obj')
@@ -2430,44 +2638,59 @@ class Spider(object):
             if len(self._det) > 24:
                 self._det.clear()
                 self._alt.clear()
-                self._lines = []
-            base = len(self._lines)
+                self._pool.clear()
+                self._lines.clear()
+                self._epurl.clear()
+                self._epurl.clear()
             fresh = True
-            self._det[vid] = (now, vod, order, seen, base)
+            self._det[vid] = (now, vod, order, seen)
         if not order:
             return {'list': []}
         if fresh:
-            # 线路元信息入表；集只登记 (线路号, u, t)，键是 vid|线路号|集号。
-            # 只有「新解出来的」才登记：缓存命中时若再登记一遍，_lines 会每调
-            # 一次长一截（壳反复进详情就漏内存），键位也会整体错位。
+            # 这部片的旧键先清掉再登记：重取详情会换新票根，旧票据一律作废，
+            # 留着只会让键位漂移（早先是全局 base 递增，壳反复进详情就漏内存）。
+            for k in [k for k in self._alt if k.startswith(vid + '|')]:
+                self._alt.pop(k, None)
+            for k in [k for k in self._pool if k.startswith(vid + '|')]:
+                self._pool.pop(k, None)
+            self._lines[vid] = []
+            cap = max(1, int((SPEC.get('play') or {}).get('alt') or 8))
             for li, show in enumerate(order):
                 meta, eps = seen.get(show) or ({}, [])
-                self._lines.append(dict(meta or {}))
-                for ei, (nm, u, t) in enumerate(eps):
-                    self._alt['%s|%d|%d' % (vid, base + li, ei)] = (base + li, u, t)
+                self._lines[vid].append(dict(meta or {}))
+                for ei, (nm, u, t, pov) in enumerate(eps):
+                    self._alt['%s|%d|%d' % (vid, li, ei)] = (li, u, t, pov)
+                    ek = '%s|%d' % (vid, ei)
+                    lst = self._pool.get(ek)
+                    if lst is None:
+                        lst = self._pool[ek] = []
+                    # 同集候选表照 jar 的 altCache 攒：按线路分降序进表，只留
+                    # 前 cap 条（jar 也是 8 条），再多就是给站点上眼药。
+                    if len(lst) < cap:
+                        lst.append((li, u, t, pov))
             if len(self._alt) > 12000:
                 # 集表太大整表清掉：播放取不到时 playerContent 会按 vid 重取详情
                 self._alt.clear()
-                self._lines = []
+                self._pool.clear()
+                self._lines.clear()
+                self._epurl.clear()
         urls = []
         for li, show in enumerate(order):
             meta, eps = seen.get(show) or ({}, [])
             parts = []
-            for ei, (nm, u, t) in enumerate(eps):
+            for ei, (nm, u, t, pov) in enumerate(eps):
                 parts.append('%s$%s|%d|%d'
-                             % (nm or ('%d' % (ei + 1)), vid, base + li, ei))
+                             % (nm or ('%d' % (ei + 1)), vid, li, ei))
             urls.append('#'.join(parts))
         out = dict(vod)
         out['vod_play_from'] = '$$$'.join(order)
         out['vod_play_url'] = '$$$'.join(urls)
-        # 后台并行预热：壳拿到片单后会把每条线路的 playerContent 挨个调一遍做预检，
-        # 串行换链就是「点进去等 20 秒」的来源；这里先并起来跑，等它来调时大多已好。
-        try:
-            self._kick(vid, '$$$'.join(order), urls, base)
-        except Exception:
-            pass
+        if (SPEC.get('play') or {}).get('prewarm'):
+            try:
+                self._kick(vid, order, urls)
+            except Exception:
+                pass
         return {'list': [out]}
-
     def searchContent(self, key, quick=False, pg='1'):
         """搜索。参数名从 SPEC 来（keywords/wd/key 各家不同）。"""
         cfg = SPEC.get('search') or {}
@@ -2477,16 +2700,20 @@ class Spider(object):
         r = self._call(act, {cfg.get('param') or 'keywords': _s(key)}, tok=True)
         rows = [self._item(x) for x in self._rows(r.get('obj'))]
         rows = [x for x in rows if x.get('vod_id')]
+        # 和列表页同一套去重口径：站上「正片」与「4K 版」是两条独立记录，
+        # 不去重的话搜索结果是成对的两张同名卡。
+        rows = self._dedup(rows)
         return {'list': rows, 'page': int(_s(pg) or 1),
                 'pagecount': 1, 'limit': 20, 'total': len(rows)}
 
-    def _parse_url_of(self, p, u, t, ua, hd):
+    def _parse_url_of(self, p, u, t, ua, hd, timeout=None):
         """外部解析站：GET「解析地址 + 票据」。返回直链或空串。
 
         三种站内返回都吃过：正文直接是一行 m3u8、JSON 里 url 字段、HTML 里埋 m3u8。
-        按顺序两探，不预设只认哪一种。单次超时 1.2 秒：这个解析站偶尔抽风，
+        按顺序两探，不预设只认哪一种。单次超时默认 1.2 秒：解析站偶尔抽风，
         等满 5 秒会让壳的播放/预检跟着卡。
         """
+        to = float(timeout or (SPEC.get('play') or {}).get('url_timeout') or 1.2)
         cand = [p + u]
         if t:
             cand.append(p + u + ('&' if '?' in p else '?') + 'token=' + t)
@@ -2498,7 +2725,7 @@ class Spider(object):
                     h[k] = v
             if _RQ is not None:
                 try:
-                    r = _RQ.get(url, headers=h, timeout=1.2, verify=False)
+                    r = _RQ.get(url, headers=h, timeout=to, verify=False)
                     body = getattr(r, 'text', '') or ''
                 except Exception:
                     body = ''
@@ -2506,7 +2733,7 @@ class Spider(object):
                 try:
                     import urllib.request as _ru
                     rq = _ru.Request(url, headers=h)
-                    body = _ru.urlopen(rq, timeout=1.2).read().decode('utf-8', 'ignore')
+                    body = _ru.urlopen(rq, timeout=to).read().decode('utf-8', 'ignore')
                 except Exception:
                     body = ''
             if not body:
@@ -2538,25 +2765,25 @@ class Spider(object):
         m = re.search(r'(?i)https?://[^\s"\'<>\\]+\.(?:m3u8|mp4)[^\s"\'<>\\]*', s)
         return m.group(0) if m else ''
 
-    def _parse_key_of(self, p, u, t, ua, hd):
+    def _parse_key_of(self, p, u, t, ua, hd, timeout=None):
         """服务端换直链：送 {票据钥, 加密票据, 线路令牌}，取回 url。
 
         票据必须**加密后再送**（jar 里就是 encryptText 出去的）。实测直接送原文
         服务端一律回「URL解密失败」，那不是帐号问题，是送错了形态。
-        超时 1.2 秒：正常 0.4~1 秒就回，等满 4 秒纯属浪费（早先 16 条线路
-        累计等了 28 秒，壳早就超时了）。
+        超时默认 3 秒：正常 0.4~1 秒就回；借同集线路试的时候会压到 1.2 秒。
         """
         act = (SPEC.get('act') or {}).get('parse') or ''
         key = (SPEC.get('aes') or {}).get('key') or ''
         if not act:
             return ''
+        to = float(timeout or (SPEC.get('play') or {}).get('timeout') or 3.0)
         self._login()
         enc = self._aes_enc(u, key)
         pr = {}
         pr[(SPEC.get('parse_params') or {}).get('key') or 'parse_api'] = p
         pr[(SPEC.get('parse_params') or {}).get('url') or 'url'] = enc
         pr['token'] = _s(t)
-        r = self._call(act, pr, tok=True, timeout=3.0, retry=False)
+        r = self._call(act, pr, tok=True, timeout=to, retry=False)
         obj = r.get('obj')
         if isinstance(obj, dict):
             for holder in (obj, obj.get('json') if isinstance(obj.get('json'), str) else None):
@@ -2573,13 +2800,32 @@ class Spider(object):
                         return v
         return self._dig_play(obj.get('raw') if isinstance(obj, dict) else '')
 
+    def _meta_of(self, vid, lno, pov=''):
+        """线路号 → 线路级参数（p 允许被「集内私钥」覆盖）。
+
+        集内私钥来自票据信封（信的 JSON 里自带 p），它比线路级的 parse 更准：
+        同一个线路上不同集可以指向不同的解析通道。
+        """
+        meta = {}
+        try:
+            arr = self._lines.get(_s(vid)) or []
+            if lno is not None and 0 <= int(lno) < len(arr):
+                meta = dict(arr[int(lno)] or {})
+        except Exception:
+            meta = {}
+        p = _s(pov) or _s(meta.get('p'))
+        if p:
+            meta['p'] = p
+            meta['mode'] = 'parse_url' if re.match(r'(?i)^https?://', p) else 'parse_key'
+        return meta
+
     def _line_of(self, key):
         """播放键 → (线路元信息, 票据, 令牌)。集表丢了返回 None。"""
         cand = self._alt.get(key)
         if cand is None:
             # 缓存丢了（壳重启过 / 集表被整表清过）：按 vid 重取一次详情
             try:
-                self.detailContent([key.split('|')[0]])
+                self.detailContent([_s(key).split('|')[0]])
             except Exception:
                 pass
             cand = self._alt.get(key)
@@ -2587,24 +2833,14 @@ class Spider(object):
             return None
         if isinstance(cand, tuple) and len(cand) >= 3:
             lno, u, t = cand[0], cand[1], cand[2]
+            pov = _s(cand[3]) if len(cand) > 3 else ''
         else:
             lno, u, t = None, _s((cand or {}).get('u')), _s((cand or {}).get('t'))
-        meta = {}
-        try:
-            if lno is not None and 0 <= int(lno) < len(self._lines):
-                meta = self._lines[int(lno)] or {}
-        except Exception:
-            meta = {}
-        if not meta and isinstance(cand, dict):
-            meta = cand
-        return meta, _s(u), _s(t)
+            pov = _s((cand or {}).get('p'))
+        return self._meta_of(_s(key).split('|')[0], lno, pov), _s(u), _s(t)
 
-    def _resolve(self, key):
-        """真去换直链：换成返回 {parse:0,...}，换不成返回 None。"""
-        got = self._line_of(key)
-        if got is None:
-            return None
-        meta, u, t = got
+    def _resolve_meta(self, meta, u, t, timeout=None):
+        """拿一组线路参数真去换直链：换成返回 {parse:0,...}，换不成返回 None。"""
         mode = _s(meta.get('mode'))
         p = _s(meta.get('p'))
         ua = _s(meta.get('ua'))
@@ -2613,14 +2849,14 @@ class Spider(object):
         if mode == 'direct':
             url = self._dig_play(u) or u
         elif mode == 'parse_url':
-            url = self._parse_url_of(p, u, t, ua, hd)
+            url = self._parse_url_of(p, u, t, ua, hd, timeout)
         elif re.match(r'(?i)^https?://', u):
             # 票据本身就是 http 地址（网盘直链 / 分享页）：直接给，不问服务端
             url = self._dig_play(u) or ''
             if not url and not p:
                 url = u
         else:
-            url = self._parse_key_of(p, u, t, ua, hd)
+            url = self._parse_key_of(p, u, t, ua, hd, timeout)
         if not url or not re.match(r'(?i)^https?://', url):
             return None
         hdr = {'User-Agent': 'okhttp/3.10.0'}
@@ -2628,15 +2864,46 @@ class Spider(object):
             hdr.update({k: v for k, v in hd.items() if v})
         if ua:
             hdr['User-Agent'] = ua
-        out = {'parse': 0, 'url': url, 'header': json.dumps(hdr)}
-        if len(self._play) > 64:
-            self._play.clear()
-        self._play[key] = (time.time(), out)
+        return {'parse': 0, 'url': url, 'header': json.dumps(hdr)}
+
+    def _cached(self, key, meta, u, t, timeout=None):
+        """换链 + 落缓存：同一集重复点播不再走网络。"""
+        out = self._resolve_meta(meta, u, t, timeout)
+        if out:
+            if len(self._play) > 64:
+                self._play.clear()
+            self._play[key] = (time.time(), out)
         return out
 
+    def _resolve(self, key):
+        """（老入口）按播放键换直链：预热线程还在用它。"""
+        got = self._line_of(key)
+        if got is None:
+            return None
+        return self._cached(key, got[0], got[1], got[2])
+
+    def _mark_bad(self, vid, lno):
+        """记一条「这一轮换不出来」：同一次播放里不再反复试它（2 分钟有效）。"""
+        if lno is None:
+            return
+        try:
+            self._bad['%s|%d' % (vid, int(lno))] = time.time()
+        except Exception:
+            pass
+        if len(self._bad) > 512:
+            self._bad.clear()
+
+    def _is_bad(self, vid, lno):
+        try:
+            t0 = self._bad.get('%s|%d' % (vid, int(lno)))
+        except Exception:
+            return False
+        ttl = float((SPEC.get('play') or {}).get('bad_ttl') or 120.0)
+        return bool(t0) and time.time() - t0 < ttl
+
     def _prewarm(self, key):
-        """后台预热单条线路（老入口，保留给「缓存丢了」那些情况）。"""
-        if not (SPEC.get('play') or {}).get('prewarm', True):
+        """后台预热单条线路（只有 play.prewarm 打开时才走这里）。"""
+        if not (SPEC.get('play') or {}).get('prewarm', False):
             return
         try:
             import threading as _th
@@ -2658,23 +2925,26 @@ class Spider(object):
         finally:
             self._warm_n = max(0, self._warm_n - 1)
 
-    def _kick(self, vid, froms, urls, base):
-        """详情页一出来就把每条线路第 1 集的换链任务丢后台并行跑。
+    def _kick(self, vid, order, urls):
+        """把每条线路的第 1 集丢后台并行预热（默认关闭，见 SPEC['play']['prewarm']）。
 
-        为什么要并行：壳拿到片单后会把每条线路的 playerContent 挨个调一遍做预检，
-        串行换链就是「点进去等 20 秒」的全部来源（实测 16 条线路 28 秒，壳里 20 秒）。
-        这里先并起来跑（并发 6），壳来调的时候大多已经好了。
-        只预热前 14 条线路：再多就是给站点上眼药（这一族并发开大容易被限流）。
+        这段是留给人手动开的：站点没限流、壳又爱串行预检时，开着确实快。默认关，
+        因为实测一个 43 条线路的片在详情页铺 24 路预热，把站点压到限流，首页
+        0.8 秒涨到 6 秒 —— jar 详情页零请求，我们不该比它多做一整个量级的活。
         """
-        if not (SPEC.get('play') or {}).get('prewarm', True):
+        pc = SPEC.get('play') or {}
+        if not pc.get('prewarm'):
             return
         ing = getattr(self, '_kick_ing', None)
         if ing is None:
             self._kick_ing = ing = {}
         if vid in ing:
             return
+        top = int(pc.get('prewarm_lines') or 0)
+        if top <= 0:
+            return
         keys = []
-        for u in (urls or [])[:24]:
+        for u in (urls or [])[:top]:
             pid = _s((u or '').split('#')[0]).split('$')[-1]
             if pid and '|' in pid and pid not in self._fut and pid not in self._play:
                 keys.append(pid)
@@ -2684,6 +2954,11 @@ class Spider(object):
         if len(ing) > 8:
             for k in [k for k, t0 in list(ing.items()) if time.time() - t0 > 300]:
                 ing.pop(k, None)
+        if len(self._fut) > 240:
+            now = time.time()
+            for k in [k for k, v in list(self._fut.items())
+                      if v[1] or now - v[0] > 300 or k in self._play]:
+                self._fut.pop(k, None)
         try:
             import threading as _th
         except Exception:
@@ -2696,11 +2971,13 @@ class Spider(object):
             pass
 
     def _kick_run(self, keys):
-        """并发 8 逐个换链，结果直接落 _play；_fut 标完成，等的人立刻放行。"""
+        """并发换链，结果直接落 _play；_fut 标完成。并发数从 SPEC['play']['conc'] 来。"""
         try:
             import threading as _th
         except Exception:
             return
+        conc = int((SPEC.get('play') or {}).get('conc') or 4)
+        conc = max(1, min(conc, 8))
         q = list(keys)
         running = []
 
@@ -2716,7 +2993,7 @@ class Spider(object):
 
         try:
             while q or running:
-                while q and len(running) < 8:
+                while q and len(running) < conc:
                     th = _th.Thread(target=one, args=(q.pop(0),), daemon=True)
                     th.start()
                     running.append(th)
@@ -2725,27 +3002,6 @@ class Spider(object):
                     time.sleep(0.05)
         except Exception:
             pass
-
-    def _wait_fut(self, key, secs):
-        """等自己这条线路的预热结果。
-
-        返回 True = 这条线路已经有结论（含「换不成」），调用方别再同步重试 ——
-        预热已经跑过一遍的失败，再跑一遍只是把它自己那条 3 秒超时重付一次。
-        返回 False = 还没轮到它，调用方同步换。"""
-        cur = self._fut.get(key)
-        if not cur:
-            return False
-        if cur[1]:
-            return True
-        t0 = time.time()
-        while time.time() - t0 < secs:
-            cur = self._fut.get(key)
-            if not cur:
-                return False
-            if cur[1]:
-                return True
-            time.sleep(0.02)
-        return False
 
     def _shell_out(self, meta, u, hdr):
         """交壳形态：与 jar 的 parseOne 输出一致（parse 1 + 解析基址拼接票据）。"""
@@ -2759,13 +3015,164 @@ class Spider(object):
             return {'parse': 0, 'url': u, 'header': json.dumps(hdr)}
         return {'parse': 0, 'url': '', 'header': json.dumps(hdr)}
 
-    def playerContent(self, flag, did, vipFlags=None):
-        """播放：缓存 → 集表 → 换直链（或交壳）。
+    def _race(self, key, meta, u, t):
+        """并发换链：自己这条 + 同集候选一起起跑，谁先出直链用谁。
 
-        两条体验约束：
-        1. 预检要快：首次调用若没缓存、又需要联网换链，就走 jar 形态秒回，
-           同时后台预热；同一线路第二次调用时基本已命中直链。
-        2. 换链要有预算：单条线路最多等 1.2 秒，换不到就交壳，绝不拖住壳。
+        jar 是串行的（parseOne 一条条试，最多 8 条），Java 里每条 0.3~0.4 秒还能
+        忍；Python 单条要 1~2 秒，串行试三条就 5 秒以上，壳里就是「一直正在获取
+        播放信息」。所以这里全部并发：第一个成功的收工，总耗时≈最快那条，不随
+        候选数累加。
+
+        代价要说清：自己这条（比如粤语线路）如果比同集别的线路慢，先回来的可能
+        是别条线路的地址 —— 这正是 jar 那张 altCache 的行为，jar 也只是「先自己、
+        不行就借」，借到手就是别条线路的片源。
+
+        自己这条给足 play.timeout（3 秒）；借来的候选只给 play.alt_timeout（1.2 秒），
+        整体墙钟 play.wall（3.2 秒），候选上限 play.alt（8 条，与 jar 的 altCache 一致）。
+        """
+        try:
+            import threading as _th
+        except Exception:
+            return self._cached(key, meta, u, t, None)
+        cfg = SPEC.get('play') or {}
+        parts = _s(key).split('|')
+        vid = parts[0]
+        ep = parts[2] if len(parts) > 2 else ''
+        own_to = float(cfg.get('timeout') or 3.0)
+        alt_to = float(cfg.get('alt_timeout') or 1.2)
+        wall = float(cfg.get('wall') or 3.2)
+        cap = max(1, int(cfg.get('alt') or 8))
+        conc = max(1, min(int(cfg.get('alt_conc') or 4), 8))
+        mine = None
+        cur = self._alt.get(key)
+        if isinstance(cur, tuple) and cur:
+            mine = cur[0]
+        ek = '%s|%s' % (vid, ep)
+        bad_mine = mine is not None and self._is_bad(vid, mine)
+        # 这一集刚才被别条线路顶出来过，而自己这条又确实换不出来：直接用上次那条。
+        # 只有「自己这条在坏名单里」才走这一步，正常线路仍旧走自己的源。
+        if bad_mine:
+            best = self._epurl.get(ek)
+            if best and time.time() - best[0] < 600:
+                res = dict(best[1])
+                self._play[key] = (time.time(), res)
+                return res
+        jobs = []
+        if not bad_mine:
+            jobs.append((mine, meta, u, t, own_to))
+        pool = self._pool.get(ek) or []
+        pref = self._best.get(vid)
+        # 借谁的？先看「同名」（同一个语言/版本，比如粤语版就别借成国语版），
+        # 再看上次成功过的那条（快），最后看同一个线路族（4K 借 4K）。全是形态判据，
+        # 不认任何站点字面量；同名同族都借不到就按原顺序试。
+        nm0 = _s(meta.get('name'))
+        sh0 = _s(meta.get('show'))
+        pick = []
+        for c in pool:
+            if c[0] == mine or self._is_bad(vid, c[0]):
+                continue
+            m2 = self._meta_of(vid, c[0], c[3])
+            same_n = 1 if (nm0 and _s(m2.get('name')) == nm0) else 0
+            same_s = 1 if (sh0 and _s(m2.get('show')) == sh0) else 0
+            cfg_key = (-same_n, 0 if c[0] == pref else 1, -same_s, c[0])
+            pick.append((cfg_key, (c[0], m2, c[1], c[2], alt_to)))
+        pick.sort(key=lambda x: x[0])
+        for item in pick[:cap]:
+            jobs.append(item[1])
+        if not jobs:
+            # 自己这条刚失败过、又没有别的线路可借：别再空等墙钟
+            return None
+        out = {'res': None, 'win': None, 'lost': [], 'own': None, 'win_name': ''}
+        lk = _th.Lock()
+        ev = _th.Event()
+        ev_own = _th.Event()
+        q = list(jobs)
+
+        def worker():
+            while not ev.is_set():
+                with lk:
+                    if not q:
+                        return
+                    lno, m2, u2, t2, to2 = q.pop(0)
+                try:
+                    r = self._resolve_meta(m2, u2, t2, to2)
+                except Exception:
+                    r = None
+                with lk:
+                    if lno is not None and lno == mine and (r or not r):
+                        if r:
+                            out['own'] = r
+                        ev_own.set()
+                    if r:
+                        if out['res'] is None:
+                            out['res'] = r
+                            out['win'] = lno
+                            out['win_name'] = _s(m2.get('name'))
+                            ev.set()
+                            return
+                    elif lno is not None:
+                        out['lost'].append(lno)
+
+        for _i in range(min(conc, len(q))):
+            _th.Thread(target=worker, daemon=True).start()
+        ev.wait(wall)
+        # 借来的源和自己这条不是同一个版本（比如粤语版借到了国语版）：再给自己这条
+        # 留 grace 秒，能回来就用自己的 —— 宁可慢半秒也别把粤语播成国语。
+        grace = float(cfg.get('grace') or 0.8)
+        if out['res'] and out['own'] is None and mine is not None and not bad_mine \
+                and grace > 0 and (nm0 or '') and out.get('win_name') and out['win_name'] != nm0:
+            ev_own.wait(grace)
+        if out['own']:
+            out['res'] = out['own']
+            out['win'] = mine
+        for lno in out['lost']:
+            self._mark_bad(vid, lno)
+        res = out['res']
+        if res:
+            win = out['win']
+            if win is not None:
+                self._best[vid] = win
+                if win != mine:
+                    # 换出来的是别条线路的地址：记下来，同一集的其它坏线路直接复用
+                    if len(self._epurl) > 512:
+                        self._epurl.clear()
+                    self._epurl[ek] = (time.time(), dict(res))
+            if len(self._play) > 64:
+                self._play.clear()
+            self._play[key] = (time.time(), res)
+        return res
+
+    def _try_refresh(self, key):
+        """全都换不出来：重取一次详情换新票据再试一轮（票根会过期）。
+
+        jar 靠人手「退出详情再进」刷新票根，我们在壳里自动跑，所以补上这一步：
+        一部片 60 秒内只刷新一次，避免刷新风暴。刷新后整轮重跑（这部片的旧集键
+        已在 detailContent 里换掉，直接按新表重新取参数最稳）。
+        """
+        vid = _s(key).split('|')[0]
+        cfg = SPEC.get('play') or {}
+        now = time.time()
+        if now - float(self._dref.get(vid) or 0) < float(cfg.get('refresh') or 60):
+            return None
+        self._dref[vid] = now
+        try:
+            self._det.pop(vid, None)
+            self.detailContent([vid])
+        except Exception:
+            return None
+        got = self._line_of(key)
+        if got is None:
+            return None
+        self._bad.clear()
+        return self._race(key, got[0], got[1], got[2])
+
+    def playerContent(self, flag, did, vipFlags=None):
+        """播放：缓存 → 并发换链（自己 + 同集候选）→ 刷新票据 → 交壳。
+
+        对齐 jar 的 playerContent 三层：先试自己这条（parseOne 自己），再按 altCache
+        借同集别的线路（最多 8 条），最后才认输。区别只在 jar 串行、我们并发 ——
+        串行在 Python 里就是「每条线路都转圈五秒」。**首次调用必须换成直链**
+        （交壳形态壳解析不了，早前试过，全部线路转圈）。
         """
         hdr = {'User-Agent': 'okhttp/3.10.0'}
         key = _s(did)
@@ -2780,23 +3187,21 @@ class Spider(object):
         if got is None:
             return {'parse': 0, 'url': '', 'header': json.dumps(hdr)}
         meta, u, t = got
-        if _s(meta.get('mode')) == 'direct' or re.match(r'(?i)^https?://', u):
-            out = self._resolve(key)
-            if out:
-                return out
-        # 等后台预热的结果（最多 3 秒）：壳是串行调每条线路的，预热是并行的，
-        # 所以这里等的通常只是「还没轮到的最后几步」，整页预检从 20 秒降到几秒。
-        done = self._wait_fut(key, 4.0)
-        hit = self._play.get(key)
-        if hit and time.time() - hit[0] < 600:
-            return hit[1]
-        if not done:
-            out = self._resolve(key)
-            if out:
-                return out
+        t0 = time.time()
+        out = self._race(key, meta, u, t)
+        if not out:
+            # 全失败：票根可能过期，重取一次详情换新票据再试。
+            # 只在「这部片还有别的线路可借」时才刷新 —— 单线路的片刷新也翻不出
+            # 第二条路（站点那边这条线路就是死的），白等一轮纯属让壳多转三秒。
+            parts = key.split('|')
+            pool = self._pool.get('%s|%s' % (parts[0],
+                                             parts[2] if len(parts) > 2 else '')) or []
+            if len(pool) > 1 and time.time() - t0 < 3.0:
+                out = self._try_refresh(key)
+        if out:
+            return out
         out = self._shell_out(meta, u, hdr)
         if len(self._pfail) > 128:
             self._pfail.clear()
         self._pfail[key] = (now, out)
         return out
-
